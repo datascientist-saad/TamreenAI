@@ -293,7 +293,7 @@ export function PlanEditor({
                             {workout.is_event_session || workout.phase_hint === "event" ? (
                               <span className="chip inline-flex items-center gap-1 border border-maroon text-maroon">
                                 <Flag size={12} strokeWidth={1.75} aria-hidden />
-                                Race
+                                {workout.status === "completed" ? "Race · Done" : "Race"}
                               </span>
                             ) : workout.sport === "recovery" || workout.sport === "mobility" || workout.phase_hint === "recovery" ? (
                               <span className="chip inline-flex items-center gap-1">

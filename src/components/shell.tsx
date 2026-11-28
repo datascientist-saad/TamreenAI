@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { Suspense } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import {
   CalendarDays,
   ChartNoAxesCombined,
@@ -29,6 +30,7 @@ const sideGroups = [
     items: [
       ["/home", "Today"],
       ["/recovery?tab=checkin", "Daily check-in"],
+      ["/health", "Health metrics"],
     ],
   },
   {
@@ -99,24 +101,9 @@ export function AppShell({
         <Link href="/home" aria-label="Tamreen Today" className="btn btn-ghost justify-start border-transparent px-2">
           <Wordmark />
         </Link>
-        <nav className="grid min-h-0 gap-4 overflow-y-auto" aria-label="Primary">
-          {sideGroups.map((group) => (
-            <div key={group.label} className="grid gap-0.5">
-              <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-[0.12em] text-muted">{group.label}</p>
-              {group.items.map(([href, label]) => (
-                <SideLink key={href} href={href} label={label} pathname={pathname} />
-              ))}
-            </div>
-          ))}
-          {desks.length ? (
-            <div className="grid gap-0.5">
-              <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-[0.12em] text-muted">Desks</p>
-              {desks.map(([href, label]) => (
-                <SideLink key={href} href={href} label={label} pathname={pathname} />
-              ))}
-            </div>
-          ) : null}
-        </nav>
+        <Suspense fallback={<div className="min-h-0 flex-1" aria-hidden />}>
+          <SideNav pathname={pathname} desks={desks} />
+        </Suspense>
         <div className="mt-auto grid gap-2">
           <Link
             href="/profile"
@@ -142,6 +129,13 @@ export function AppShell({
             <Mark />
           </Link>
           <div className="flex min-w-0 items-center gap-1.5">
+            <Link
+              href="/recovery?tab=checkin"
+              className="btn btn-ghost btn-sm min-h-11"
+              aria-label="Daily check-in"
+            >
+              Check-in
+            </Link>
             <Link
               href="/notifications"
               className="btn btn-ghost btn-sm min-h-11 min-w-11"
@@ -238,9 +232,94 @@ function isTabActive(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
-function SideLink({ href, label, pathname }: { href: string; label: string; pathname: string }) {
-  const pathOnly = href.split("?")[0]?.split("#")[0] ?? href;
-  const active = pathname === pathOnly || (pathOnly !== "/home" && pathname.startsWith(`${pathOnly}/`)) || (pathOnly === "/home" && pathname === "/home");
+function SideNav({
+  pathname,
+  desks,
+}: {
+  pathname: string;
+  desks: Array<[string, string]>;
+}) {
+  const searchParams = useSearchParams();
+  const search = searchParams.toString();
+  return (
+    <nav className="grid min-h-0 gap-4 overflow-y-auto" aria-label="Primary">
+      {sideGroups.map((group) => (
+        <div key={group.label} className="grid gap-0.5">
+          <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-[0.12em] text-muted">{group.label}</p>
+          {group.items.map(([href, label]) => (
+            <SideLink key={`${group.label}-${href}`} href={href} label={label} pathname={pathname} search={search} />
+          ))}
+        </div>
+      ))}
+      {desks.length ? (
+        <div className="grid gap-0.5">
+          <p className="px-3 pb-1 text-[11px] font-bold uppercase tracking-[0.12em] text-muted">Desks</p>
+          {desks.map(([href, label]) => (
+            <SideLink key={href} href={href} label={label} pathname={pathname} search={search} />
+          ))}
+        </div>
+      ) : null}
+    </nav>
+  );
+}
+
+function parseHref(href: string) {
+  const [withoutHash, hash = ""] = href.split("#");
+  const [path, query = ""] = (withoutHash ?? href).split("?");
+  return {
+    path: path || "/",
+    query,
+    hash,
+  };
+}
+
+function SideLink({
+  href,
+  label,
+  pathname,
+  search,
+}: {
+  href: string;
+  label: string;
+  pathname: string;
+  search: string;
+}) {
+  const target = parseHref(href);
+  const pathMatches = pathname === target.path || (target.path !== "/home" && pathname.startsWith(`${target.path}/`));
+  let active = false;
+
+  if (pathMatches) {
+    if (target.query) {
+      const required = new URLSearchParams(target.query);
+      const current = new URLSearchParams(search);
+      active = [...required.entries()].every(([key, value]) => current.get(key) === value);
+    } else if (target.hash) {
+      // Hash links share the path; only highlight when no more-specific query sibling owns the page.
+      active = true;
+    } else {
+      // Bare path: active only when there is no query that belongs to a sibling deep-link,
+      // or when the current query is empty / unrelated. For /plan and /recovery, require empty tab.
+      if (target.path === "/plan") {
+        const tab = new URLSearchParams(search).get("tab");
+        active = !tab || tab === "schedule";
+      } else if (target.path === "/recovery") {
+        const tab = new URLSearchParams(search).get("tab");
+        active = !tab || tab === "overview";
+      } else if (target.path === "/train") {
+        // Prefer Train hub over Log activity when only the path matches.
+        active = true;
+      } else {
+        active = true;
+      }
+    }
+  }
+
+  // Prefer exact query matches: if another item owns a required query and matches, bare path already false.
+  // For hash-only /train#log, never mark active from path alone (hash is not available in RSC/nav reliably).
+  if (target.hash && !target.query) {
+    active = false;
+  }
+
   return (
     <Link
       href={href}

@@ -9,7 +9,6 @@ import {
   ClipboardCheck,
   Flag,
   Heart,
-  Plus,
   Sparkles,
   Utensils,
 } from "lucide-react";
@@ -477,7 +476,7 @@ export function HomeDashboard({
           <QuickAction href="/train" icon={Sparkles} label="Train" />
         )}
         <QuickAction href="/recovery?tab=checkin" icon={ClipboardCheck} label="Check-in" />
-        <QuickAction href="/train#log" icon={Plus} label="Log activity" />
+        <QuickAction href="/health" icon={Heart} label="Health" />
         {todayEvent || nextWorkout ? (
           <QuickAction href="/nutrition" icon={Utensils} label="Fueling" />
         ) : (
