@@ -275,7 +275,7 @@ export async function saveHealthMeasurement(input: z.infer<typeof healthSchema>)
   if (!prefs?.health_data_consent) {
     return { ok: false as const, message: "Confirm health-data consent in onboarding or settings before saving measurements." };
   }
-  const { data: def } = await supabase.from("health_metric_definitions").select("min_value, max_value, slug").eq("slug", parsed.metricSlug).maybeSingle();
+  const { data: def } = await supabase.from("health_metric_definitions").select("min_value, max_value, slug, default_unit").eq("slug", parsed.metricSlug).maybeSingle();
   if (!def) return { ok: false as const, message: "Unknown health metric." };
   if (parsed.value != null) {
     if (def.min_value != null && parsed.value < Number(def.min_value)) return { ok: false as const, message: "Value is below the allowed range." };
@@ -286,7 +286,7 @@ export async function saveHealthMeasurement(input: z.infer<typeof healthSchema>)
     metric_slug: parsed.metricSlug,
     value: parsed.value,
     value_text: parsed.valueText ?? null,
-    unit: parsed.unit,
+    unit: def.default_unit || parsed.unit,
     measured_at: parsed.measuredAt ?? new Date().toISOString(),
     method: parsed.method ?? null,
     source: parsed.source,

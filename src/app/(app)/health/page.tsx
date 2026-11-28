@@ -1,7 +1,8 @@
 import { HeartPulse, Activity, Wind, Moon, Droplets } from "lucide-react";
+import Link from "next/link";
 import { PageFrame } from "@/components/page";
 import { DeleteMeasurementButton, HealthEntryForm } from "@/features/health/forms";
-import { TrendChart } from "@/features/analytics/trend";
+import { HealthMetricsCharts } from "@/features/health/charts";
 import { requireUser } from "@/server/guard";
 
 const categoryIcons: Record<string, typeof HeartPulse> = {
@@ -18,7 +19,7 @@ export default async function HealthPage() {
   const [{ data: prefs }, { data: definitions }, { data: measurements }] = await Promise.all([
     supabase.from("athlete_preferences").select("health_data_consent").eq("user_id", user.id).maybeSingle(),
     supabase.from("health_metric_definitions").select("slug, category, display_name, default_unit").order("category"),
-    supabase.from("health_measurements").select("id, metric_slug, value, unit, measured_at, method, source, notes").eq("user_id", user.id).is("deleted_at", null).order("measured_at", { ascending: false }).limit(80),
+    supabase.from("health_measurements").select("id, metric_slug, value, unit, measured_at, method, source, notes").eq("user_id", user.id).is("deleted_at", null).order("measured_at", { ascending: false }).limit(500),
   ]);
 
   const latest = new Map<string, NonNullable<typeof measurements>[number]>();
@@ -26,11 +27,7 @@ export default async function HealthPage() {
     if (!latest.has(row.metric_slug)) latest.set(row.metric_slug, row);
   }
 
-  const hrvTrend = (measurements ?? [])
-    .filter((row) => row.metric_slug === "hrv" && row.value != null)
-    .slice(0, 14)
-    .reverse()
-    .map((row) => ({ label: row.measured_at.slice(5, 10), value: Number(row.value) }));
+  const unitBySlug = Object.fromEntries((definitions ?? []).map((def) => [def.slug, def.default_unit]));
 
   const byCategory = new Map<string, Array<{ slug: string; display_name: string; default_unit: string }>>();
   for (const def of definitions ?? []) {
@@ -40,7 +37,16 @@ export default async function HealthPage() {
   }
 
   return (
-    <PageFrame title="Health" lede="Manual metrics with source and method. Missing values stay blank." compact>
+    <PageFrame
+      title="Health"
+      lede="Manual metrics with source and method. Missing values stay blank."
+      compact
+      actions={
+        <Link className="btn btn-ghost btn-sm" href="/recovery?tab=checkin">
+          Daily check-in
+        </Link>
+      }
+    >
       <section className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {["resting_hr", "hrv", "vo2_max", "sleep_score"].map((slug) => {
           const def = (definitions ?? []).find((row) => row.slug === slug);
@@ -55,16 +61,23 @@ export default async function HealthPage() {
         })}
       </section>
 
-      {hrvTrend.length > 1 ? (
-        <section className="app-card p-4">
-          <h2 className="font-bold">HRV trend</h2>
-          <TrendChart points={hrvTrend} dataKey="value" />
-        </section>
-      ) : null}
+      <HealthMetricsCharts
+        definitions={(definitions ?? []).map((def) => ({
+          slug: def.slug,
+          display_name: def.display_name,
+          default_unit: def.default_unit,
+        }))}
+        measurements={(measurements ?? []).map((row) => ({
+          metric_slug: row.metric_slug,
+          value: row.value == null ? null : Number(row.value),
+          unit: row.unit,
+          measured_at: row.measured_at,
+        }))}
+      />
 
       <section className="app-card grid gap-3 p-4">
         <h2 className="font-bold">Add measurement</h2>
-        <HealthEntryForm consent={Boolean(prefs?.health_data_consent)} />
+        <HealthEntryForm consent={Boolean(prefs?.health_data_consent)} unitBySlug={unitBySlug} />
       </section>
 
       {[...byCategory.entries()].map(([category, defs]) => {

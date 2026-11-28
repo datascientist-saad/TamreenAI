@@ -44,8 +44,9 @@ const journeyGroups = [
     items: [
       ["/events", "Events", "Race countdown and prep"],
       ["/triathlon", "Triathlon", "Brick and race focus"],
-      ["/health", "Health", "Measurements and fitness metrics"],
-      ["/recovery", "Recovery", "Check-in and body metrics"],
+      ["/health", "Health metrics", "Charts and manual measurements"],
+      ["/recovery?tab=checkin", "Daily check-in", "Sleep, soreness, readiness"],
+      ["/recovery", "Recovery & body", "Readiness and fitness metrics"],
     ],
   },
 ] as const;
