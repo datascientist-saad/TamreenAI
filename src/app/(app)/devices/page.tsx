@@ -4,7 +4,7 @@ import { GarminConnectCard } from "@/features/garmin/connect-card";
 import { StravaConnect } from "@/features/settings/strava-connect";
 import { WhoopConnect } from "@/features/settings/whoop-connect";
 import { requireUser } from "@/server/guard";
-import { garminConfiguredForOauth, garminConfiguredForPersonal, garminServerConfig } from "@/services/wearables/garmin/config";
+import { garminConfiguredForOauth, garminConfiguredForPersonal, garminConfigStatus, garminServerConfig } from "@/services/wearables/garmin/config";
 import { loadGarminSnapshot } from "@/services/wearables/garmin-load";
 import { loadStravaSnapshot } from "@/services/wearables/strava-load";
 import { loadWhoopSnapshot } from "@/services/wearables/whoop-load";
@@ -18,6 +18,7 @@ export default async function DevicesPage({
   const query = await searchParams;
   const { supabase, user } = await requireUser();
   const config = garminServerConfig();
+  const garminStatus = garminConfigStatus();
   const [garmin, whoop, strava] = await Promise.all([
     loadGarminSnapshot(supabase, user.id, 8),
     loadWhoopSnapshot(supabase, user.id, 1),
@@ -40,6 +41,7 @@ export default async function DevicesPage({
           personalConfigured={garminConfiguredForPersonal()}
           snapshot={garmin}
           noticeCode={query.garmin}
+          missingConfig={garminStatus.missing}
         />
         {garmin.connection.status === "connected" ? (
           <div className="mt-4 grid gap-2 border-t border-line pt-4 text-sm">

@@ -43,7 +43,10 @@ export async function disconnectGarminAction() {
 export async function connectGarminPersonalAction() {
   const { supabase, user } = await requireUser();
   const config = garminServerConfig();
-  if (!config?.personalModeEnabled) redirect("/devices?garmin=personal_only");
+  if (!config) redirect("/devices?garmin=missing-config");
+  if (!config.personalModeEnabled || !config.personalApiKey) {
+    redirect("/devices?garmin=missing-config");
+  }
   const result = await connectGarminPersonalMode(supabase, user.id, config);
   refreshPages();
   redirect(result.ok ? "/devices?garmin=personal_connected" : `/devices?garmin=${result.code}`);

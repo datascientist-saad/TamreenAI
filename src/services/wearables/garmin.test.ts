@@ -10,6 +10,7 @@ import {
   garminRedirectUri,
   jwtExpiresInSeconds,
 } from "./garmin/auth";
+import { resolveGarminTokenSecret } from "./garmin/token-secret";
 import { classifyMetricAvailability } from "./garmin/capabilities";
 import {
   mapGarminSport,
@@ -65,6 +66,18 @@ test("Garmin authorize URL uses PKCE and keeps secrets off the query", () => {
   assert.equal(url.searchParams.get("code_challenge"), session.codeChallenge);
   assert.equal(url.searchParams.has("client_secret"), false);
   assert.equal(garminRedirectUri("https://tamreen.ai"), "https://tamreen.ai/api/garmin/callback");
+});
+
+test("Personal API mode can derive encryption secret from the API key", () => {
+  const key = "GCDC_test_personal_api_key_123456";
+  const derived = resolveGarminTokenSecret(key, {});
+  assert.ok(derived.length >= 16);
+  assert.equal(derived, resolveGarminTokenSecret(key, {}));
+  assert.equal(
+    resolveGarminTokenSecret(key, { WEARABLE_TOKEN_ENCRYPTION_KEY: "explicit-secret-16chars" }),
+    "explicit-secret-16chars",
+  );
+  assert.equal(resolveGarminTokenSecret("short", {}), "");
 });
 
 test("Personal API token exchange accepts raw JWT body", async () => {
