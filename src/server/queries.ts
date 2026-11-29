@@ -1,6 +1,7 @@
 import { blankOnboardingDraft, type OnboardingDraft } from "@/lib/onboarding-draft";
 import { goalOptions, sportSlugs, type SportSlug } from "@/lib/sports";
 import { daysUntil, hourInTimeZone, shiftIsoDate, todayInTimeZone } from "@/lib/utils";
+import { loadGarminSnapshot } from "@/services/wearables/garmin-load";
 import { loadWhoopSnapshot } from "@/services/wearables/whoop-load";
 import { requireUser } from "./guard";
 
@@ -47,6 +48,7 @@ export async function loadHome() {
     loads,
     recommendation,
     whoop,
+    garmin,
   ] = await Promise.all([
     shell.supabase
       .from("workouts")
@@ -114,6 +116,7 @@ export async function loadHome() {
       .limit(1)
       .maybeSingle(),
     loadWhoopSnapshot(shell.supabase, shell.user.id, 1),
+    loadGarminSnapshot(shell.supabase, shell.user.id, 3),
   ]);
   const latestScores = new Map<string, NonNullable<typeof scores.data>[number]>();
   for (const score of scores.data ?? []) {
@@ -241,6 +244,7 @@ export async function loadHome() {
     loads: loads.data ?? [],
     plan: recommendation.data,
     whoop,
+    garmin,
     recovery: recoveryEvent,
   };
 }

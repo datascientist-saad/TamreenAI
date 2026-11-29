@@ -1550,6 +1550,16 @@ export async function askCoach(
     supabase.from("health_measurements").select("metric_slug, value, unit, source, measured_at").eq("user_id", user.id).is("deleted_at", null).order("measured_at", { ascending: false }).limit(6),
     supabase.from("athlete_preferences").select("nutrition_mode, dietary_pattern, scheduling_mode").eq("user_id", user.id).maybeSingle(),
   ]);
+
+  // Authorized wearable tools — aggregated only; never dump full history into the model.
+  const { runCoachTool } = await import("@/services/wearables/integrations/ai-coach-tools");
+  const [garminHealth, garminReadiness, garminActivities, garminLoad] = await Promise.all([
+    runCoachTool(supabase, user.id, { tool: "get_latest_health_metrics", userId: user.id }),
+    runCoachTool(supabase, user.id, { tool: "get_readiness_assessment", userId: user.id }),
+    runCoachTool(supabase, user.id, { tool: "get_recent_activities", userId: user.id }),
+    runCoachTool(supabase, user.id, { tool: "get_training_load", userId: user.id }),
+  ]);
+
   const answer = answerCoach({
     name: profile?.full_name ?? "Athlete",
     primaryGoal: ctx.primaryGoal,
@@ -1586,6 +1596,16 @@ export async function askCoach(
       detail: [context.kind, context.label, context.detail].filter(Boolean).join(" · "),
     }]
     : [];
+  const assessment = garminReadiness.ok && garminReadiness.data && typeof garminReadiness.data === "object"
+    ? (garminReadiness.data as { tamreenAssessment?: { score?: number | null; explanation?: string; confidence?: string } | null }).tamreenAssessment
+    : null;
+  const latestDaily = garminHealth.ok && garminHealth.data && typeof garminHealth.data === "object"
+    ? (garminHealth.data as { latestDaily?: Record<string, unknown> | null }).latestDaily
+    : null;
+  const activityCount = garminActivities.ok && Array.isArray((garminActivities.data as unknown[] | undefined))
+    ? (garminActivities.data as unknown[]).length
+    : 0;
+  const loadRows = garminLoad.ok && Array.isArray(garminLoad.data) ? garminLoad.data as Array<{ load_day?: string; acute_load?: number | null }> : [];
   const extraFactors = [
     ...contextFactor,
     nutrition
@@ -1598,6 +1618,28 @@ export async function askCoach(
       label: `Health · ${row.metric_slug}`,
       detail: `${row.value ?? "—"} ${row.unit} (${row.source})`,
     })),
+    assessment
+      ? {
+        label: "Tamreen Readiness Score",
+        detail: assessment.score == null
+          ? `Unavailable (${assessment.confidence ?? "insufficient"}). ${assessment.explanation ?? ""}`
+          : `${assessment.score}/100 · ${assessment.confidence ?? "unknown"} confidence. Not Garmin Training Readiness.`,
+      }
+      : { label: "Tamreen Readiness Score", detail: "No wearable-enhanced assessment stored yet." },
+    latestDaily
+      ? {
+        label: "Garmin daily summary",
+        detail: [
+          latestDaily.resting_heart_rate != null ? `RHR ${latestDaily.resting_heart_rate}` : null,
+          latestDaily.body_battery_highest != null ? `Body Battery ${latestDaily.body_battery_highest}` : null,
+          latestDaily.steps != null ? `Steps ${latestDaily.steps}` : null,
+        ].filter(Boolean).join(" · ") || "Connected but fields unavailable for the latest day.",
+      }
+      : { label: "Garmin daily summary", detail: "No Garmin daily summary imported." },
+    { label: "Recent Garmin activities", detail: `${activityCount} recent imported activities (tool-scoped).` },
+    loadRows[0]
+      ? { label: "Training load", detail: `Latest acute load ${loadRows[0].acute_load ?? "—"} on ${loadRows[0].load_day ?? "—"}.` }
+      : { label: "Training load", detail: "No dimensional training load computed yet." },
   ];
   const factors = [...answer.factors, ...extraFactors];
   const enriched = { ...answer, factors };

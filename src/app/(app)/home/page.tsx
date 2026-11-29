@@ -69,6 +69,7 @@ export default async function HomePage() {
           ? { status: data.whoop.connection.status, metrics: data.whoop.metrics }
           : null
       }
+      garmin={data.garmin}
     />
   );
 }
