@@ -11,9 +11,11 @@ function syncedLabel(value: string | null) {
   return `Last sync ${date.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`;
 }
 
-function statusLabel(status: string, syncStatus: string) {
+function statusLabel(status: string, syncStatus: string, mode: string) {
   if (status === "connected" && syncStatus === "syncing") return "Synchronizing";
+  if (status === "connected" && mode === "personal") return "Connected (Personal API)";
   if (status === "connected" && syncStatus === "awaiting_push") return "Connected · awaiting Garmin push";
+  if (status === "connected" && syncStatus === "idle" && mode === "personal") return "Connected (Personal API)";
   if (status === "connected") return "Connected";
   if (status === "error") return "Needs reconnection";
   if (status === "pending") return "Pending";
@@ -36,6 +38,7 @@ export function GarminConnectCard({
   const notice = garminNotice(noticeCode);
   const { connection, daily, sleep, recentActivities } = snapshot;
   const linked = connection.status === "connected" || connection.status === "error" || connection.status === "pending";
+  const personalOnly = personalConfigured && !configured;
 
   return (
     <div className="grid gap-3">
@@ -46,20 +49,21 @@ export function GarminConnectCard({
             Garmin
           </p>
           <p className="mt-1 text-sm text-muted">
-            {statusLabel(connection.status, connection.syncStatus)}
+            {statusLabel(connection.status, connection.syncStatus, connection.mode)}
             {" · "}
             {syncedLabel(connection.lastSyncAt)}
           </p>
-          {connection.mode === "personal" ? (
-            <p className="mt-1 text-xs text-muted">Personal API mode (your account only — not multi-user OAuth).</p>
+          {connection.mode === "personal" || personalOnly ? (
+            <p className="mt-1 text-xs text-muted">Personal API — your Garmin account only.</p>
           ) : null}
         </div>
       </div>
 
       {!compact ? (
         <p className="text-sm text-muted">
-          Tamreen requests health, activity, and (when enabled) training permissions so readiness, load, and workouts can use your real Garmin data.
-          Passwords are never collected. Metrics appear only after Garmin delivers authorized data — nothing is fabricated.
+          {personalOnly
+            ? "Link your Garmin Personal API key to import your health and activity data. Passwords are never collected. Metrics appear only from your authorized Garmin account."
+            : "Tamreen requests health and activity access so readiness and training can use your real Garmin data. Passwords are never collected. Metrics are never fabricated."}
         </p>
       ) : null}
 
@@ -99,22 +103,28 @@ export function GarminConnectCard({
       ) : null}
 
       <div className="flex flex-wrap gap-2">
-        {configured ? (
-          <a className="btn btn-primary" href="/api/garmin/connect">
-            {linked ? "Reconnect Garmin" : "Connect Garmin"}
-          </a>
-        ) : (
-          <p className="text-sm text-muted">
-            Garmin OAuth is not configured yet. Set <code className="text-xs">GARMIN_CLIENT_ID</code>,{" "}
-            <code className="text-xs">GARMIN_CLIENT_SECRET</code>, encryption key, and{" "}
-            <code className="text-xs">GARMIN_INTEGRATION_ENABLED=true</code>.
-          </p>
-        )}
-        {personalConfigured && !linked ? (
+        {personalConfigured && (!linked || connection.mode === "personal" || personalOnly) ? (
           <form action={connectGarminPersonalAction}>
-            <button className="btn btn-ghost" type="submit">Link Personal API</button>
+            <button className="btn btn-primary" type="submit">
+              {linked ? "Reconnect Personal API" : "Link Personal API"}
+            </button>
           </form>
         ) : null}
+
+        {configured ? (
+          <a className={personalConfigured ? "btn btn-ghost" : "btn btn-primary"} href="/api/garmin/connect">
+            {linked && connection.mode !== "personal" ? "Reconnect Garmin OAuth" : "Connect Garmin OAuth"}
+          </a>
+        ) : null}
+
+        {!configured && !personalConfigured ? (
+          <p className="text-sm text-muted">
+            Set <code className="text-xs">GARMIN_PERSONAL_API_KEY</code>,{" "}
+            <code className="text-xs">GARMIN_PERSONAL_MODE_ENABLED=true</code>, and{" "}
+            <code className="text-xs">WEARABLE_TOKEN_ENCRYPTION_KEY</code> (16+ chars) to link your Garmin account.
+          </p>
+        ) : null}
+
         {linked ? (
           <form action={syncGarminAction}>
             <button className="btn btn-ghost" type="submit">

@@ -5,8 +5,10 @@ import { pickPreferredMeasurement, shouldOverwrite, sourceRank } from "./core/so
 import { unavailableMetric } from "./core/metric-registry";
 import {
   createGarminPkceSession,
+  exchangePersonalApiKey,
   garminAuthorizeUrl,
   garminRedirectUri,
+  jwtExpiresInSeconds,
 } from "./garmin/auth";
 import { classifyMetricAvailability } from "./garmin/capabilities";
 import {
@@ -16,6 +18,12 @@ import {
   normalizeGarminHrv,
   normalizeGarminSleep,
 } from "./garmin/normalization";
+import {
+  flattenPersonalActivity,
+  flattenPersonalDaily,
+  flattenPersonalHrv,
+  flattenPersonalSleep,
+} from "./garmin/personal";
 import { toGarminWorkoutPayload, validateWorkoutForExport } from "./garmin/training";
 import { matchActivityToWorkouts, prescribedVersusActual } from "./processing/activity-matching";
 import { computeBaseline, relativeToBaseline } from "./processing/baselines";
@@ -57,6 +65,77 @@ test("Garmin authorize URL uses PKCE and keeps secrets off the query", () => {
   assert.equal(url.searchParams.get("code_challenge"), session.codeChallenge);
   assert.equal(url.searchParams.has("client_secret"), false);
   assert.equal(garminRedirectUri("https://tamreen.ai"), "https://tamreen.ai/api/garmin/callback");
+});
+
+test("Personal API token exchange accepts raw JWT body", async () => {
+  const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const exp = Math.floor(Date.now() / 1000) + 3_600;
+  const payload = Buffer.from(JSON.stringify({ exp, sub: "personal" })).toString("base64url");
+  const jwt = `${header}.${payload}.sig`;
+  const token = await exchangePersonalApiKey("test-key", async () => new Response(jwt, { status: 200 }));
+  assert.equal(token.accessToken, jwt);
+  assert.equal(token.refreshToken, null);
+  assert.equal(token.scope, "personal");
+  assert.ok((token.expiresIn ?? 0) > 3_000);
+  assert.ok((jwtExpiresInSeconds(jwt) ?? 0) > 3_000);
+});
+
+test("Personal API flatteners map nested Connect payloads", () => {
+  const daily = normalizeGarminDaily(flattenPersonalDaily({
+    calendarDate: "2026-11-26",
+    uuid: "day-1",
+    movement: { steps: { value: 16300, distanceInMeters: 12088 }, floorsAscended: { value: 4 } },
+    calories: { burnedActive: 500, burnedResting: 1800, burnedTotal: 2300 },
+    heartRate: { restingValue: 52, minValue: 45, maxValue: 160 },
+    intensityMinutes: { moderate: 20, vigorous: 10 },
+    stress: { avgLevel: 28, maxLevel: 80 },
+    bodyBattery: { chargedValue: 40, drainedValue: 50, maxValue: 90, minValue: 20, latestValue: 35 },
+    respiration: { avgValue: 14 },
+  }));
+  assert.equal(daily?.steps, 16300);
+  assert.equal(daily?.restingHeartRate, 52);
+  assert.equal(daily?.intensityMinutes, 30);
+  assert.equal(daily?.bodyBatteryHighest, 90);
+  assert.equal(daily?.activeCalories, 500);
+
+  const sleep = normalizeGarminSleep(flattenPersonalSleep({
+    id: 1795645548000,
+    calendarDate: "2026-11-26",
+    sleepTimeSeconds: 16740,
+    deepSleepSeconds: 6900,
+    lightSleepSeconds: 9000,
+    remSleepSeconds: 840,
+    awakeSleepSeconds: 900,
+    sleepStartTimestampGMT: 1795645548000,
+    sleepEndTimestampGMT: 1795663188000,
+    sleepScores: { overall: { value: 54, qualifierKey: "POOR" } },
+    awakeCount: 2,
+    avgHeartRate: 58,
+  })!);
+  assert.equal(sleep?.sleepScore, 54);
+  assert.equal(sleep?.durationSeconds, 16740);
+  assert.equal(sleep?.deepSeconds, 6900);
+
+  const activity = normalizeGarminActivity(flattenPersonalActivity({
+    activityId: 25224518210,
+    activityName: "Doha Running",
+    startTimeGMT: "2026-11-27 02:00:45",
+    duration: 3716.48,
+    distance: 8942.69,
+    averageHR: 191,
+    activityType: { typeKey: "running" },
+  }));
+  assert.equal(activity?.sport, "running");
+  assert.equal(activity?.providerActivityId, "25224518210");
+  assert.ok((activity?.durationSeconds ?? 0) >= 3716);
+
+  const hrv = normalizeGarminHrv(flattenPersonalHrv({
+    calendarDate: "2026-11-24",
+    lastNightAvg: 96,
+    status: "BALANCED",
+  }));
+  assert.equal(hrv?.overnightHrvMs, 96);
+  assert.equal(hrv?.status, "BALANCED");
 });
 
 test("normalize Garmin daily / sleep / activity without inventing zeros", () => {

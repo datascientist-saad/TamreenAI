@@ -180,28 +180,73 @@ export async function fetchGarminPermissions(
   return [];
 }
 
-/** Obtain a short-lived access token from a Personal API key (own account only). */
+/** Decode JWT `exp` (seconds since epoch) without verifying the signature. */
+export function jwtExpiresInSeconds(jwt: string, nowMs: number = Date.now()): number | null {
+  try {
+    const part = jwt.split(".")[1];
+    if (!part) return null;
+    const padded = part + "=".repeat((4 - (part.length % 4)) % 4);
+    const json = Buffer.from(padded.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+    const payload = JSON.parse(json) as { exp?: number };
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) return null;
+    const remaining = Math.floor(payload.exp - nowMs / 1000);
+    return remaining > 60 ? remaining : 60;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Obtain a short-lived access token from a Personal API key (own account only).
+ * Official SDK: POST returns a raw JWT string (not JSON); Authorization: ApiKey …
+ */
 export async function exchangePersonalApiKey(
   apiKey: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<GarminTokenSet> {
   const response = await fetchImpl(GARMIN_PERSONAL_TOKEN_URL, {
     method: "POST",
-    headers: { Authorization: `ApiKey ${apiKey}` },
+    headers: { Accept: "*/*", Authorization: `ApiKey ${apiKey}` },
   });
-  const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+  const text = (await response.text()).trim();
   if (!response.ok) {
     throw new GarminHttpError(response.status, `Garmin personal token exchange failed (${response.status}).`);
   }
-  // Personal tokens last ~24h; no refresh token.
-  if (payload.access_token) return parseTokenPayload({ ...payload, refresh_token: null, expires_in: payload.expires_in ?? 86_400 });
-  // Some responses nest the token.
+
+  // Prefer raw JWT body (official Personal API behavior).
+  if (text.startsWith("eyJ")) {
+    const token = text.replace(/^"|"$/g, "");
+    return {
+      accessToken: token,
+      refreshToken: null,
+      expiresIn: jwtExpiresInSeconds(token) ?? 86_400,
+      refreshTokenExpiresIn: null,
+      scope: "personal",
+    };
+  }
+
+  // Fallback if the gateway ever returns JSON.
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new GarminHttpError(502, "Garmin personal token response missing access token.");
+  }
+  if (payload.access_token) {
+    const access = String(payload.access_token);
+    return parseTokenPayload({
+      ...payload,
+      refresh_token: null,
+      expires_in: payload.expires_in ?? jwtExpiresInSeconds(access) ?? 86_400,
+      scope: payload.scope ?? "personal",
+    });
+  }
   const nested = payload.accessToken ?? payload.token;
   if (typeof nested === "string" && nested) {
     return {
       accessToken: nested,
       refreshToken: null,
-      expiresIn: Number(payload.expires_in ?? 86_400),
+      expiresIn: Number(payload.expires_in ?? jwtExpiresInSeconds(nested) ?? 86_400),
       refreshTokenExpiresIn: null,
       scope: "personal",
     };
@@ -213,20 +258,21 @@ export function garminNotice(code: string | undefined): string | null {
   if (!code) return null;
   const messages: Record<string, string> = {
     connected: "Garmin connected. Initial synchronization will begin when push or backfill data arrives.",
-    synced: "Garmin sync job recorded.",
+    synced: "Garmin sync completed.",
     disconnected: "Garmin disconnected. Imported history remains until you delete it.",
     denied: "Garmin authorization was denied.",
     state: "Garmin authorization state did not match. Try connecting again.",
-    exchange: "Garmin could not exchange the authorization code.",
+    exchange: "Garmin could not exchange the authorization code or Personal API key.",
     profile: "Garmin connected but the user id could not be verified.",
     "missing-config": "Garmin integration is not configured on this server.",
     disabled: "Garmin integration is disabled (GARMIN_INTEGRATION_ENABLED).",
     revoked: "Garmin access was revoked. Reconnect to continue syncing.",
     expired: "Garmin authorization expired. Reconnect to continue.",
     personal_only: "Personal API mode is for your own Garmin account only — not multi-user OAuth.",
-    personal_connected: "Personal Garmin API linked for development. Keep this separate from commercial OAuth.",
+    personal_connected: "Personal Garmin API linked. Sync Now pulls your Garmin Connect data.",
     export_disabled: "Workout export to Garmin is disabled until Training API access is enabled.",
     live_unsupported: "True live streaming requires authorized Companion SDK access on a native app.",
+    sync_failed: "Garmin Personal API sync failed. Try Sync Now again.",
   };
   return messages[code] ?? null;
 }

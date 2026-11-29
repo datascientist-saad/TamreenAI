@@ -24,6 +24,7 @@ import {
   normalizeGarminSleep,
   normalizeGarminUserMetrics,
 } from "./normalization";
+import { pullPersonalGarminData } from "./personal";
 
 export type GarminActionResult = { ok: true; code: string; count?: number } | { ok: false; code: string };
 
@@ -156,7 +157,7 @@ export async function storeGarminAuthorization(
     authExpiresAt: expiresAt(token.expiresIn, now),
     capabilities: caps,
     mode,
-    syncStatus: "awaiting_push",
+    syncStatus: mode === "personal" ? "idle" : "awaiting_push",
     consentVersion: "garmin-v1",
   });
 
@@ -228,17 +229,24 @@ export async function connectGarminPersonalMode(
   } catch {
     return { ok: false, code: "exchange" };
   }
-  let garminUserId = "personal";
+  let garminUserId = `personal:${userId.slice(0, 8)}`;
   try {
-    garminUserId = await fetchGarminUserId(token.accessToken, fetchImpl);
+    // Prefer Personal profile pk when available; wellness user/id is OAuth-tier.
+    const pulled = await pullPersonalGarminData(token.accessToken, { days: 1, fetchImpl });
+    if (pulled.garminUserId) garminUserId = pulled.garminUserId;
   } catch {
-    // Personal endpoints may differ; keep a stable non-empty id for the guard.
-    garminUserId = `personal:${userId.slice(0, 8)}`;
+    try {
+      garminUserId = await fetchGarminUserId(token.accessToken, fetchImpl);
+    } catch {
+      // Keep stable personal fallback id.
+    }
   }
   await storeGarminAuthorization(supabase, userId, token, garminUserId, config, {
     mode: "personal",
     permissions: ["personal"],
   });
+  // Personal API is pull-based — import a recent window immediately after linking.
+  await syncGarminAccount(supabase, userId, config, { fetchImpl }).catch(() => undefined);
   return { ok: true, code: "personal_connected" };
 }
 
@@ -721,9 +729,62 @@ export async function syncGarminAccount(
     mode: resolved.mode,
   });
 
-  // Push-first architecture: manual sync primarily refreshes tokens, requests
-  // backfill when permitted, and records a sync job. It does not invent metrics.
-  if (resolved.mode === "oauth" || resolved.mode === "personal") {
+  let imported = 0;
+  let syncStatus = "awaiting_push";
+  let details =
+    "Token refreshed and backfill/push intake armed. Metrics appear when Garmin delivers authorized data.";
+
+  if (resolved.mode === "personal") {
+    // Personal API has no webhooks — Sync Now pulls official Personal endpoints.
+    try {
+      const pulled = await pullPersonalGarminData(resolved.accessToken, { days: 14, now, fetchImpl });
+      if (pulled.garminUserId) {
+        const credentials = await readCredentials(supabase, userId);
+        if (credentials && credentials.garmin_user_id !== pulled.garminUserId) {
+          await supabase.from("garmin_credentials").update({
+            garmin_user_id: pulled.garminUserId,
+            updated_at: now.toISOString(),
+          }).eq("user_id", userId);
+        }
+      }
+      imported += await upsertGarminDailies(supabase, userId, pulled.dailies);
+      imported += await upsertGarminSleeps(supabase, userId, pulled.sleeps);
+      imported += await upsertGarminActivities(supabase, userId, pulled.activities);
+      imported += await upsertGarminHrv(supabase, userId, pulled.hrv);
+      imported += await upsertGarminUserMetrics(supabase, userId, pulled.userMetrics);
+      syncStatus = "idle";
+      details = `Personal API pull imported ${imported} record(s) from the last 14 days.`;
+      await supabase.from("wearable_sync_jobs").upsert({
+        user_id: userId,
+        provider: "garmin",
+        job_type: "personal_pull",
+        status: "succeeded",
+        idempotency_key: `personal_pull:${userId}:${now.toISOString().slice(0, 13)}`,
+        payload_meta: {
+          dailies: pulled.dailies.length,
+          sleeps: pulled.sleeps.length,
+          activities: pulled.activities.length,
+          hrv: pulled.hrv.length,
+          imported,
+        },
+        completed_at: now.toISOString(),
+        attempt_count: 1,
+      }, { onConflict: "provider,idempotency_key" });
+    } catch (error) {
+      const code = error instanceof GarminHttpError ? `pull_http_${error.status}` : "sync_failed";
+      await saveConnection(supabase, userId, {
+        status: "error",
+        externalAthleteId: (await readCredentials(supabase, userId))?.garmin_user_id ?? null,
+        connectedAt: null,
+        lastSyncAt: null,
+        lastSyncAttemptAt: now.toISOString(),
+        lastError: code,
+        syncStatus: "failed",
+        mode: "personal",
+      });
+      return { ok: false, code };
+    }
+  } else {
     await enqueueBackfill(supabase, userId, resolved.accessToken, fetchImpl).catch(() => undefined);
   }
 
@@ -736,18 +797,22 @@ export async function syncGarminAccount(
 
   await saveConnection(supabase, userId, {
     status: "connected",
-    externalAthleteId: connection?.external_athlete_id ?? null,
+    externalAthleteId: connection?.external_athlete_id
+      ?? (await readCredentials(supabase, userId))?.garmin_user_id
+      ?? null,
     connectedAt: connection?.connected_at ?? now.toISOString(),
     lastSyncAt: now.toISOString(),
     lastSyncAttemptAt: now.toISOString(),
-    syncStatus: "awaiting_push",
+    syncStatus,
     mode: resolved.mode,
+    lastError: null,
   });
 
   return {
     ok: true,
     code: "synced",
-    details: "Token refreshed and backfill/push intake armed. Metrics appear when Garmin delivers authorized data.",
+    details,
+    imported: imported || undefined,
   };
 }
 
@@ -758,9 +823,13 @@ export async function disconnectGarminAccount(
   fetchImpl: typeof fetch = fetch,
 ): Promise<GarminActionResult> {
   if (config) {
-    const resolved = await resolveAccessToken(supabase, userId, config, fetchImpl, new Date()).catch(() => null);
-    if (resolved && "accessToken" in resolved) {
-      await deregisterGarminUser(resolved.accessToken, fetchImpl).catch(() => undefined);
+    const credentials = await readCredentials(supabase, userId).catch(() => null);
+    // Wellness deregistration is OAuth-only; Personal API has no registration endpoint.
+    if (credentials?.mode !== "personal") {
+      const resolved = await resolveAccessToken(supabase, userId, config, fetchImpl, new Date()).catch(() => null);
+      if (resolved && "accessToken" in resolved) {
+        await deregisterGarminUser(resolved.accessToken, fetchImpl).catch(() => undefined);
+      }
     }
   }
   await supabase.from("garmin_credentials").delete().eq("user_id", userId);
