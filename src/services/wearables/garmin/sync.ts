@@ -1,0 +1,785 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { decryptSecret, encryptSecret } from "../core/crypto";
+import type { ProviderCapabilities, SyncResult } from "../core/types";
+import {
+  exchangeGarminAuthorizationCode,
+  exchangePersonalApiKey,
+  fetchGarminPermissions,
+  fetchGarminUserId,
+  GarminHttpError,
+  refreshGarminAccessToken,
+  type GarminTokenSet,
+} from "./auth";
+import { capabilitiesFromEnv } from "./capabilities";
+import {
+  deregisterGarminUser,
+  requestGarminBackfill,
+} from "./client";
+import type { GarminServerConfig } from "./config";
+import {
+  normalizeGarminActivity,
+  normalizeGarminDaily,
+  normalizeGarminHrv,
+  normalizeGarminSleep,
+  normalizeGarminUserMetrics,
+} from "./normalization";
+
+export type GarminActionResult = { ok: true; code: string; count?: number } | { ok: false; code: string };
+
+type CredentialRow = {
+  access_token_ciphertext: string;
+  refresh_token_ciphertext: string | null;
+  token_expires_at: string;
+  scopes: string | null;
+  mode: string;
+  garmin_user_id: string | null;
+};
+
+function expiresAt(seconds: number, now: Date): string {
+  return new Date(now.getTime() + seconds * 1000).toISOString();
+}
+
+function tokenIsFresh(expiry: string, now: Date): boolean {
+  const at = Date.parse(expiry);
+  // Garmin docs: refresh 600s early.
+  return Number.isFinite(at) && at - now.getTime() > 600_000;
+}
+
+async function readCredentials(supabase: SupabaseClient, userId: string): Promise<CredentialRow | null> {
+  const { data, error } = await supabase
+    .from("garmin_credentials")
+    .select("access_token_ciphertext, refresh_token_ciphertext, token_expires_at, scopes, mode, garmin_user_id")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as CredentialRow | null;
+}
+
+async function saveCredentials(
+  supabase: SupabaseClient,
+  userId: string,
+  token: GarminTokenSet,
+  secret: string,
+  mode: "oauth" | "personal",
+  garminUserId: string | null,
+  now: Date,
+) {
+  const { error } = await supabase.from("garmin_credentials").upsert({
+    user_id: userId,
+    access_token_ciphertext: encryptSecret(token.accessToken, secret),
+    refresh_token_ciphertext: token.refreshToken ? encryptSecret(token.refreshToken, secret) : null,
+    token_expires_at: expiresAt(token.expiresIn, now),
+    refresh_token_expires_at: token.refreshTokenExpiresIn != null
+      ? expiresAt(token.refreshTokenExpiresIn, now)
+      : null,
+    scopes: token.scope,
+    mode,
+    garmin_user_id: garminUserId,
+    updated_at: now.toISOString(),
+  }, { onConflict: "user_id" });
+  if (error) throw new Error(error.message);
+}
+
+async function saveConnection(
+  supabase: SupabaseClient,
+  userId: string,
+  fields: {
+    status: "connected" | "error" | "disconnected" | "pending";
+    externalAthleteId: string | null;
+    connectedAt: string | null;
+    lastSyncAt: string | null;
+    lastSyncAttemptAt?: string | null;
+    lastError?: string | null;
+    syncStatus?: string;
+    grantedScopes?: string[];
+    authExpiresAt?: string | null;
+    capabilities?: ProviderCapabilities;
+    mode?: "oauth" | "personal" | "sdk";
+    consentVersion?: string | null;
+  },
+) {
+  const { error } = await supabase.from("wearable_connections").upsert({
+    user_id: userId,
+    provider: "garmin",
+    status: fields.status,
+    external_athlete_id: fields.externalAthleteId,
+    connected_at: fields.connectedAt,
+    last_sync_at: fields.lastSyncAt,
+    last_sync_attempt_at: fields.lastSyncAttemptAt ?? null,
+    last_error: fields.lastError ?? null,
+    sync_status: fields.syncStatus ?? "idle",
+    granted_scopes: fields.grantedScopes ?? [],
+    auth_expires_at: fields.authExpiresAt ?? null,
+    capabilities: fields.capabilities ?? {},
+    mode: fields.mode ?? "oauth",
+    consent_version: fields.consentVersion ?? "garmin-v1",
+  }, { onConflict: "user_id,provider" });
+  if (error) throw new Error(error.message);
+}
+
+export async function storeGarminAuthorization(
+  supabase: SupabaseClient,
+  userId: string,
+  token: GarminTokenSet,
+  garminUserId: string,
+  config: GarminServerConfig,
+  options: {
+    mode?: "oauth" | "personal";
+    permissions?: string[];
+    now?: Date;
+  } = {},
+) {
+  const now = options.now ?? new Date();
+  const mode = options.mode ?? "oauth";
+  const permissions = options.permissions ?? [];
+  const caps = capabilitiesFromEnv({
+    workoutExportEnabled: config.workoutExportEnabled,
+    liveStreamingEnabled: config.liveStreamingEnabled,
+    personalMode: mode === "personal",
+    permissions,
+  });
+  const { data: existing } = await supabase
+    .from("wearable_connections")
+    .select("connected_at, last_sync_at")
+    .eq("user_id", userId)
+    .eq("provider", "garmin")
+    .maybeSingle();
+
+  await saveCredentials(supabase, userId, token, config.tokenSecret, mode, garminUserId, now);
+  await saveConnection(supabase, userId, {
+    status: "connected",
+    externalAthleteId: garminUserId,
+    connectedAt: existing?.connected_at ?? now.toISOString(),
+    lastSyncAt: existing?.last_sync_at ?? null,
+    grantedScopes: permissions.length ? permissions : token.scope.split(/\s+/).filter(Boolean),
+    authExpiresAt: expiresAt(token.expiresIn, now),
+    capabilities: caps,
+    mode,
+    syncStatus: "awaiting_push",
+    consentVersion: "garmin-v1",
+  });
+
+  await supabase.from("wearable_consents").insert({
+    user_id: userId,
+    provider: "garmin",
+    consent_version: "garmin-v1",
+    scopes: permissions.length ? permissions : token.scope.split(/\s+/).filter(Boolean),
+    metadata: { mode },
+  });
+}
+
+export async function completeGarminOAuth(
+  supabase: SupabaseClient,
+  userId: string,
+  input: {
+    code: string;
+    codeVerifier: string;
+    redirectUri: string;
+  },
+  config: GarminServerConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GarminActionResult> {
+  if (!config.integrationEnabled) return { ok: false, code: "disabled" };
+  let token: GarminTokenSet;
+  try {
+    token = await exchangeGarminAuthorizationCode({
+      clientId: config.clientId,
+      clientSecret: config.clientSecret,
+      code: input.code,
+      codeVerifier: input.codeVerifier,
+      redirectUri: input.redirectUri,
+    }, fetchImpl);
+  } catch {
+    return { ok: false, code: "exchange" };
+  }
+
+  let garminUserId: string;
+  let permissions: string[] = [];
+  try {
+    garminUserId = await fetchGarminUserId(token.accessToken, fetchImpl);
+    permissions = await fetchGarminPermissions(token.accessToken, fetchImpl);
+  } catch {
+    return { ok: false, code: "profile" };
+  }
+
+  await storeGarminAuthorization(supabase, userId, token, garminUserId, config, {
+    mode: "oauth",
+    permissions,
+  });
+
+  // Kick off backfill when the tier allows it; failures are non-fatal.
+  await enqueueBackfill(supabase, userId, token.accessToken, fetchImpl).catch(() => undefined);
+  return { ok: true, code: "connected" };
+}
+
+export async function connectGarminPersonalMode(
+  supabase: SupabaseClient,
+  userId: string,
+  config: GarminServerConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GarminActionResult> {
+  if (!config.personalModeEnabled || !config.personalApiKey) {
+    return { ok: false, code: "missing-config" };
+  }
+  let token: GarminTokenSet;
+  try {
+    token = await exchangePersonalApiKey(config.personalApiKey, fetchImpl);
+  } catch {
+    return { ok: false, code: "exchange" };
+  }
+  let garminUserId = "personal";
+  try {
+    garminUserId = await fetchGarminUserId(token.accessToken, fetchImpl);
+  } catch {
+    // Personal endpoints may differ; keep a stable non-empty id for the guard.
+    garminUserId = `personal:${userId.slice(0, 8)}`;
+  }
+  await storeGarminAuthorization(supabase, userId, token, garminUserId, config, {
+    mode: "personal",
+    permissions: ["personal"],
+  });
+  return { ok: true, code: "personal_connected" };
+}
+
+async function resolveAccessToken(
+  supabase: SupabaseClient,
+  userId: string,
+  config: GarminServerConfig,
+  fetchImpl: typeof fetch,
+  now: Date,
+): Promise<{ accessToken: string; mode: "oauth" | "personal" } | { error: string }> {
+  const credentials = await readCredentials(supabase, userId);
+  if (!credentials) return { error: "disconnected" };
+
+  try {
+    if (credentials.mode === "personal") {
+      if (!config.personalApiKey) return { error: "missing-config" };
+      if (tokenIsFresh(credentials.token_expires_at, now)) {
+        return {
+          accessToken: decryptSecret(credentials.access_token_ciphertext, config.tokenSecret),
+          mode: "personal",
+        };
+      }
+      const fresh = await exchangePersonalApiKey(config.personalApiKey, fetchImpl);
+      await saveCredentials(supabase, userId, fresh, config.tokenSecret, "personal", credentials.garmin_user_id, now);
+      return { accessToken: fresh.accessToken, mode: "personal" };
+    }
+
+    if (tokenIsFresh(credentials.token_expires_at, now)) {
+      return {
+        accessToken: decryptSecret(credentials.access_token_ciphertext, config.tokenSecret),
+        mode: "oauth",
+      };
+    }
+    if (!credentials.refresh_token_ciphertext) return { error: "expired" };
+    const refreshToken = decryptSecret(credentials.refresh_token_ciphertext, config.tokenSecret);
+    const fresh = await refreshGarminAccessToken({
+      clientId: config.clientId,
+      clientSecret: config.clientSecret,
+      refreshToken,
+    }, fetchImpl);
+    await saveCredentials(supabase, userId, fresh, config.tokenSecret, "oauth", credentials.garmin_user_id, now);
+    return { accessToken: fresh.accessToken, mode: "oauth" };
+  } catch (error) {
+    const code = error instanceof GarminHttpError && (error.status === 401 || error.status === 403)
+      ? "revoked"
+      : "expired";
+    await saveConnection(supabase, userId, {
+      status: "error",
+      externalAthleteId: credentials.garmin_user_id,
+      connectedAt: null,
+      lastSyncAt: null,
+      lastError: code,
+      syncStatus: "failed",
+    });
+    return { error: code };
+  }
+}
+
+async function enqueueBackfill(
+  supabase: SupabaseClient,
+  userId: string,
+  accessToken: string,
+  fetchImpl: typeof fetch,
+) {
+  const end = Math.floor(Date.now() / 1000);
+  const start = end - 30 * 24 * 3600;
+  const types = ["dailies", "sleeps", "activities", "activityDetails", "hrv"] as const;
+  for (const type of types) {
+    const key = `backfill:${userId}:${type}:${start}`;
+    await supabase.from("wearable_sync_jobs").upsert({
+      user_id: userId,
+      provider: "garmin",
+      job_type: `backfill_${type}`,
+      status: "queued",
+      idempotency_key: key,
+      payload_meta: { start, end },
+    }, { onConflict: "provider,idempotency_key" });
+    const result = await requestGarminBackfill({
+      accessToken,
+      type,
+      summaryStartTimeInSeconds: start,
+      summaryEndTimeInSeconds: end,
+    }, fetchImpl);
+    await supabase.from("wearable_sync_jobs").update({
+      status: result.ok ? "succeeded" : "failed",
+      completed_at: new Date().toISOString(),
+      error_sanitized: result.ok ? null : `backfill_http_${result.status}`,
+      attempt_count: 1,
+    }).eq("provider", "garmin").eq("idempotency_key", key);
+  }
+}
+
+export async function upsertGarminDailies(
+  supabase: SupabaseClient,
+  userId: string,
+  rows: unknown[],
+): Promise<number> {
+  let count = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const summary = normalizeGarminDaily(row as Record<string, unknown>);
+    if (!summary) continue;
+    const { error } = await supabase.from("wearable_daily_summaries").upsert({
+      user_id: userId,
+      provider: "garmin",
+      summary_day: summary.summaryDay,
+      timezone_offset: summary.timezoneOffset,
+      steps: summary.steps,
+      distance_m: summary.distanceM,
+      active_minutes: summary.activeMinutes,
+      intensity_minutes: summary.intensityMinutes,
+      sedentary_seconds: summary.sedentarySeconds,
+      floors_climbed: summary.floorsClimbed,
+      elevation_gain_m: summary.elevationGainM,
+      active_calories: summary.activeCalories,
+      bmr_calories: summary.bmrCalories,
+      total_calories: summary.totalCalories,
+      resting_heart_rate: summary.restingHeartRate,
+      min_heart_rate: summary.minHeartRate,
+      max_heart_rate: summary.maxHeartRate,
+      avg_heart_rate: summary.avgHeartRate,
+      body_battery_charged: summary.bodyBatteryCharged,
+      body_battery_drained: summary.bodyBatteryDrained,
+      body_battery_highest: summary.bodyBatteryHighest,
+      body_battery_lowest: summary.bodyBatteryLowest,
+      stress_avg: summary.stressAvg,
+      stress_max: summary.stressMax,
+      spo2_avg: summary.spo2Avg,
+      respiration_avg: summary.respirationAvg,
+      provider_summary_id: summary.providerSummaryId,
+      data_quality: summary.quality,
+      synced_at: new Date().toISOString(),
+      payload_meta: summary.meta ?? {},
+    }, { onConflict: "user_id,provider,summary_day" });
+    if (!error) {
+      count += 1;
+      await mirrorDailyToHealthMeasurements(supabase, userId, summary);
+    }
+  }
+  return count;
+}
+
+async function mirrorDailyToHealthMeasurements(
+  supabase: SupabaseClient,
+  userId: string,
+  summary: NonNullable<ReturnType<typeof normalizeGarminDaily>>,
+) {
+  const measuredAt = `${summary.summaryDay}T12:00:00.000Z`;
+  const entries: Array<{ slug: string; value: number | null; unit: string }> = [
+    { slug: "resting_hr", value: summary.restingHeartRate ?? null, unit: "bpm" },
+    { slug: "daily_steps", value: summary.steps ?? null, unit: "steps" },
+    { slug: "active_calories", value: summary.activeCalories ?? null, unit: "kcal" },
+    { slug: "stress_avg", value: summary.stressAvg ?? null, unit: "score" },
+    { slug: "body_battery", value: summary.bodyBatteryHighest ?? null, unit: "score" },
+    { slug: "spo2", value: summary.spo2Avg ?? null, unit: "%" },
+    { slug: "respiration_rate", value: summary.respirationAvg ?? null, unit: "brpm" },
+    { slug: "intensity_minutes", value: summary.intensityMinutes ?? null, unit: "min" },
+    { slug: "floors_climbed", value: summary.floorsClimbed ?? null, unit: "floors" },
+  ];
+  for (const entry of entries) {
+    if (entry.value == null) continue;
+    await supabase.from("health_measurements").insert({
+      user_id: userId,
+      metric_slug: entry.slug,
+      value: entry.value,
+      unit: entry.unit,
+      measured_at: measuredAt,
+      method: "garmin_daily",
+      source: "garmin",
+      notes: "Imported from Garmin daily summary",
+      data_origin: "system",
+    });
+  }
+}
+
+export async function upsertGarminSleeps(
+  supabase: SupabaseClient,
+  userId: string,
+  rows: unknown[],
+): Promise<number> {
+  let count = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const sleep = normalizeGarminSleep(row as Record<string, unknown>);
+    if (!sleep) continue;
+    const { error } = await supabase.from("wearable_sleep_sessions").upsert({
+      user_id: userId,
+      provider: "garmin",
+      provider_sleep_id: sleep.providerSleepId,
+      sleep_day: sleep.sleepDay,
+      start_at: sleep.startAt,
+      end_at: sleep.endAt,
+      duration_seconds: sleep.durationSeconds,
+      deep_seconds: sleep.deepSeconds,
+      light_seconds: sleep.lightSeconds,
+      rem_seconds: sleep.remSeconds,
+      awake_seconds: sleep.awakeSeconds,
+      sleep_score: sleep.sleepScore,
+      interruptions: sleep.interruptions,
+      average_respiration: sleep.averageRespiration,
+      average_spo2: sleep.averageSpo2,
+      average_stress: sleep.averageStress,
+      average_heart_rate: sleep.averageHeartRate,
+      overnight_hrv_ms: sleep.overnightHrvMs,
+      is_nap: sleep.isNap,
+      data_quality: sleep.quality,
+      synced_at: new Date().toISOString(),
+      payload_meta: sleep.meta ?? {},
+    }, { onConflict: "user_id,provider,provider_sleep_id" });
+    if (!error) {
+      count += 1;
+      if (sleep.durationSeconds != null) {
+        await supabase.from("health_measurements").insert({
+          user_id: userId,
+          metric_slug: "sleep_duration",
+          value: Math.round((sleep.durationSeconds / 3600) * 100) / 100,
+          unit: "hours",
+          measured_at: sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`,
+          method: "garmin_sleep",
+          source: "garmin",
+          notes: sleep.isNap ? "Nap" : "Main sleep",
+          data_origin: "system",
+        });
+      }
+      if (sleep.sleepScore != null) {
+        await supabase.from("health_measurements").insert({
+          user_id: userId,
+          metric_slug: "sleep_score",
+          value: sleep.sleepScore,
+          unit: "score",
+          measured_at: sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`,
+          method: "garmin_sleep",
+          source: "garmin",
+          data_origin: "system",
+        });
+      }
+      if (sleep.overnightHrvMs != null) {
+        await supabase.from("health_measurements").insert({
+          user_id: userId,
+          metric_slug: "overnight_hrv",
+          value: sleep.overnightHrvMs,
+          unit: "ms",
+          measured_at: sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`,
+          method: "garmin_sleep",
+          source: "garmin",
+          data_origin: "system",
+        });
+        await supabase.from("health_measurements").insert({
+          user_id: userId,
+          metric_slug: "hrv",
+          value: sleep.overnightHrvMs,
+          unit: "ms",
+          measured_at: sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`,
+          method: "garmin_overnight_hrv",
+          source: "garmin",
+          data_origin: "system",
+        });
+      }
+    }
+  }
+  return count;
+}
+
+export async function upsertGarminActivities(
+  supabase: SupabaseClient,
+  userId: string,
+  rows: unknown[],
+): Promise<number> {
+  let count = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const activity = normalizeGarminActivity(row as Record<string, unknown>);
+    if (!activity) continue;
+
+    // Deduplicate against existing provider id (unique constraint) and soft-flag near duplicates.
+    const { data: nearDup } = await supabase
+      .from("wearable_external_activities")
+      .select("id, started_at, duration_seconds, distance_m, sport, provider")
+      .eq("user_id", userId)
+      .neq("provider_activity_id", activity.providerActivityId)
+      .is("duplicate_of_id", null)
+      .gte("started_at", new Date(Date.parse(activity.startedAt) - 30 * 60_000).toISOString())
+      .lte("started_at", new Date(Date.parse(activity.startedAt) + 30 * 60_000).toISOString())
+      .limit(5);
+
+    let duplicateOf: string | null = null;
+    let matchStatus: string = "unmatched";
+    for (const candidate of nearDup ?? []) {
+      const sameSport = candidate.sport === activity.sport;
+      const durClose = candidate.duration_seconds != null && activity.durationSeconds != null
+        && Math.abs(Number(candidate.duration_seconds) - activity.durationSeconds) < 120;
+      const distClose = candidate.distance_m != null && activity.distanceM != null
+        && Math.abs(Number(candidate.distance_m) - activity.distanceM) < 100;
+      if (sameSport && (durClose || distClose)) {
+        // Ambiguous cross-provider or re-delivery — do not auto-merge; flag for review.
+        if (candidate.provider !== "garmin") {
+          matchStatus = "ambiguous";
+        } else {
+          duplicateOf = candidate.id as string;
+          matchStatus = "auto";
+        }
+        break;
+      }
+    }
+
+    const { data: upserted, error } = await supabase.from("wearable_external_activities").upsert({
+      user_id: userId,
+      provider: "garmin",
+      provider_activity_id: activity.providerActivityId,
+      sport: activity.sport,
+      activity_type: activity.activityType,
+      title: activity.title,
+      started_at: activity.startedAt,
+      ended_at: activity.endedAt,
+      duration_seconds: activity.durationSeconds,
+      moving_duration_seconds: activity.movingDurationSeconds,
+      distance_m: activity.distanceM,
+      elevation_gain_m: activity.elevationGainM,
+      elevation_loss_m: activity.elevationLossM,
+      avg_heart_rate: activity.avgHeartRate,
+      max_heart_rate: activity.maxHeartRate,
+      avg_speed_mps: activity.avgSpeedMps,
+      max_speed_mps: activity.maxSpeedMps,
+      avg_pace_sec_per_km: activity.avgPaceSecPerKm,
+      avg_cadence: activity.avgCadence,
+      avg_power_w: activity.avgPowerW,
+      normalized_power_w: activity.normalizedPowerW,
+      intensity_factor: activity.intensityFactor,
+      training_stress_score: activity.trainingStressScore,
+      aerobic_training_effect: activity.aerobicTrainingEffect,
+      anaerobic_training_effect: activity.anaerobicTrainingEffect,
+      calories: activity.calories,
+      steps: activity.steps,
+      pool_length_m: activity.poolLengthM,
+      swim_stroke_count: activity.swimStrokeCount,
+      swolf: activity.swolf,
+      start_latitude: activity.startLatitude,
+      start_longitude: activity.startLongitude,
+      has_polyline: activity.hasPolyline ?? false,
+      fit_available: activity.fitAvailable ?? false,
+      duplicate_of_id: duplicateOf,
+      match_status: matchStatus,
+      data_quality: activity.quality,
+      synced_at: new Date().toISOString(),
+      payload_meta: activity.meta ?? {},
+    }, { onConflict: "user_id,provider,provider_activity_id" }).select("id").maybeSingle();
+
+    if (!error) {
+      count += 1;
+      if (upserted?.id && activity.laps?.length) {
+        for (const lap of activity.laps) {
+          await supabase.from("wearable_activity_laps").upsert({
+            activity_id: upserted.id,
+            user_id: userId,
+            lap_index: lap.lapIndex,
+            start_at: lap.startAt,
+            duration_seconds: lap.durationSeconds,
+            distance_m: lap.distanceM,
+            avg_heart_rate: lap.avgHeartRate,
+            max_heart_rate: lap.maxHeartRate,
+            avg_pace_sec_per_km: lap.avgPaceSecPerKm,
+            avg_cadence: lap.avgCadence,
+            avg_power_w: lap.avgPowerW,
+            elevation_gain_m: lap.elevationGainM,
+          }, { onConflict: "activity_id,lap_index" });
+        }
+      }
+    }
+  }
+  return count;
+}
+
+export async function upsertGarminHrv(
+  supabase: SupabaseClient,
+  userId: string,
+  rows: unknown[],
+): Promise<number> {
+  let count = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const hrv = normalizeGarminHrv(row as Record<string, unknown>);
+    if (!hrv || hrv.overnightHrvMs == null) continue;
+    await supabase.from("health_measurements").insert({
+      user_id: userId,
+      metric_slug: "overnight_hrv",
+      value: hrv.overnightHrvMs,
+      unit: "ms",
+      measured_at: `${hrv.day}T08:00:00.000Z`,
+      method: "garmin_hrv",
+      source: "garmin",
+      notes: hrv.status ? `HRV status: ${hrv.status}` : "",
+      data_origin: "system",
+    });
+    await supabase.from("health_measurements").insert({
+      user_id: userId,
+      metric_slug: "hrv",
+      value: hrv.overnightHrvMs,
+      unit: "ms",
+      measured_at: `${hrv.day}T08:00:00.000Z`,
+      method: "garmin_hrv",
+      source: "garmin",
+      data_origin: "system",
+    });
+    if (hrv.status) {
+      await supabase.from("health_measurements").insert({
+        user_id: userId,
+        metric_slug: "hrv_status",
+        value: null,
+        value_text: hrv.status,
+        unit: "text",
+        measured_at: `${hrv.day}T08:00:00.000Z`,
+        method: "garmin_hrv",
+        source: "garmin",
+        data_origin: "system",
+      });
+    }
+    count += 1;
+  }
+  return count;
+}
+
+export async function upsertGarminUserMetrics(
+  supabase: SupabaseClient,
+  userId: string,
+  rows: unknown[],
+): Promise<number> {
+  let count = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const metrics = normalizeGarminUserMetrics(row as Record<string, unknown>);
+    if (!metrics) continue;
+    if (metrics.vo2Max != null) {
+      await supabase.from("health_measurements").insert({
+        user_id: userId,
+        metric_slug: "vo2_max",
+        value: metrics.vo2Max,
+        unit: "ml/kg/min",
+        measured_at: `${metrics.day}T12:00:00.000Z`,
+        method: "garmin_user_metrics",
+        source: "garmin",
+        data_origin: "system",
+      });
+      count += 1;
+    }
+    if (metrics.fitnessAge != null) {
+      await supabase.from("health_measurements").insert({
+        user_id: userId,
+        metric_slug: "fitness_age",
+        value: metrics.fitnessAge,
+        unit: "years",
+        measured_at: `${metrics.day}T12:00:00.000Z`,
+        method: "garmin_user_metrics",
+        source: "garmin",
+        data_origin: "system",
+      });
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export async function syncGarminAccount(
+  supabase: SupabaseClient,
+  userId: string,
+  config: GarminServerConfig,
+  options: { fetchImpl?: typeof fetch; now?: Date } = {},
+): Promise<SyncResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const now = options.now ?? new Date();
+  const resolved = await resolveAccessToken(supabase, userId, config, fetchImpl, now);
+  if ("error" in resolved) return { ok: false, code: resolved.error };
+
+  await saveConnection(supabase, userId, {
+    status: "connected",
+    externalAthleteId: (await readCredentials(supabase, userId))?.garmin_user_id ?? null,
+    connectedAt: null,
+    lastSyncAt: null,
+    lastSyncAttemptAt: now.toISOString(),
+    syncStatus: "syncing",
+    mode: resolved.mode,
+  });
+
+  // Push-first architecture: manual sync primarily refreshes tokens, requests
+  // backfill when permitted, and records a sync job. It does not invent metrics.
+  if (resolved.mode === "oauth" || resolved.mode === "personal") {
+    await enqueueBackfill(supabase, userId, resolved.accessToken, fetchImpl).catch(() => undefined);
+  }
+
+  const { data: connection } = await supabase
+    .from("wearable_connections")
+    .select("connected_at, external_athlete_id")
+    .eq("user_id", userId)
+    .eq("provider", "garmin")
+    .maybeSingle();
+
+  await saveConnection(supabase, userId, {
+    status: "connected",
+    externalAthleteId: connection?.external_athlete_id ?? null,
+    connectedAt: connection?.connected_at ?? now.toISOString(),
+    lastSyncAt: now.toISOString(),
+    lastSyncAttemptAt: now.toISOString(),
+    syncStatus: "awaiting_push",
+    mode: resolved.mode,
+  });
+
+  return {
+    ok: true,
+    code: "synced",
+    details: "Token refreshed and backfill/push intake armed. Metrics appear when Garmin delivers authorized data.",
+  };
+}
+
+export async function disconnectGarminAccount(
+  supabase: SupabaseClient,
+  userId: string,
+  config: GarminServerConfig | null,
+  fetchImpl: typeof fetch = fetch,
+): Promise<GarminActionResult> {
+  if (config) {
+    const resolved = await resolveAccessToken(supabase, userId, config, fetchImpl, new Date()).catch(() => null);
+    if (resolved && "accessToken" in resolved) {
+      await deregisterGarminUser(resolved.accessToken, fetchImpl).catch(() => undefined);
+    }
+  }
+  await supabase.from("garmin_credentials").delete().eq("user_id", userId);
+  await supabase.from("wearable_connections").upsert({
+    user_id: userId,
+    provider: "garmin",
+    status: "disconnected",
+    external_athlete_id: null,
+    connected_at: null,
+    last_sync_at: null,
+    last_error: null,
+    sync_status: "idle",
+    granted_scopes: [],
+    capabilities: {},
+  }, { onConflict: "user_id,provider" });
+  await supabase.from("wearable_consents").update({
+    withdrawn_at: new Date().toISOString(),
+  }).eq("user_id", userId).eq("provider", "garmin").is("withdrawn_at", null);
+  return { ok: true, code: "disconnected" };
+}
+
+export { resolveAccessToken };

@@ -1,0 +1,114 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { ProviderCapabilities } from "./core/types";
+import { GARMIN_DEFAULT_CAPABILITIES } from "./garmin/capabilities";
+
+export interface GarminConnectionView {
+  status: "disconnected" | "pending" | "connected" | "error";
+  syncStatus: string;
+  mode: string;
+  lastSyncAt: string | null;
+  lastSyncAttemptAt: string | null;
+  lastError: string | null;
+  externalAthleteId: string | null;
+  grantedScopes: string[];
+  capabilities: ProviderCapabilities;
+  connectedAt: string | null;
+}
+
+export interface GarminSnapshot {
+  connection: GarminConnectionView;
+  daily: Record<string, unknown> | null;
+  sleep: Record<string, unknown> | null;
+  recentActivities: Array<Record<string, unknown>>;
+  readinessAssessment: Record<string, unknown> | null;
+}
+
+const disconnected: GarminConnectionView = {
+  status: "disconnected",
+  syncStatus: "idle",
+  mode: "oauth",
+  lastSyncAt: null,
+  lastSyncAttemptAt: null,
+  lastError: null,
+  externalAthleteId: null,
+  grantedScopes: [],
+  capabilities: GARMIN_DEFAULT_CAPABILITIES,
+  connectedAt: null,
+};
+
+export async function loadGarminSnapshot(
+  supabase: SupabaseClient,
+  userId: string,
+  activityLimit = 5,
+): Promise<GarminSnapshot> {
+  const [{ data: connection }, { data: daily }, { data: sleep }, { data: activities }, { data: readiness }] = await Promise.all([
+    supabase
+      .from("wearable_connections")
+      .select("status, sync_status, mode, last_sync_at, last_sync_attempt_at, last_error, external_athlete_id, granted_scopes, capabilities, connected_at")
+      .eq("user_id", userId)
+      .eq("provider", "garmin")
+      .maybeSingle(),
+    supabase
+      .from("wearable_daily_summaries")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("provider", "garmin")
+      .order("summary_day", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from("wearable_sleep_sessions")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("provider", "garmin")
+      .eq("is_nap", false)
+      .order("sleep_day", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from("wearable_external_activities")
+      .select("id, sport, title, started_at, duration_seconds, distance_m, avg_heart_rate, match_status, provider")
+      .eq("user_id", userId)
+      .eq("provider", "garmin")
+      .is("duplicate_of_id", null)
+      .order("started_at", { ascending: false })
+      .limit(activityLimit),
+    supabase
+      .from("readiness_assessments")
+      .select("*")
+      .eq("user_id", userId)
+      .order("scored_on", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+
+  if (!connection) {
+    return {
+      connection: disconnected,
+      daily: null,
+      sleep: null,
+      recentActivities: [],
+      readinessAssessment: null,
+    };
+  }
+
+  return {
+    connection: {
+      status: (connection.status as GarminConnectionView["status"]) ?? "disconnected",
+      syncStatus: connection.sync_status ?? "idle",
+      mode: connection.mode ?? "oauth",
+      lastSyncAt: connection.last_sync_at,
+      lastSyncAttemptAt: connection.last_sync_attempt_at,
+      lastError: connection.last_error,
+      externalAthleteId: connection.external_athlete_id,
+      grantedScopes: Array.isArray(connection.granted_scopes) ? connection.granted_scopes as string[] : [],
+      capabilities: (connection.capabilities as ProviderCapabilities) ?? GARMIN_DEFAULT_CAPABILITIES,
+      connectedAt: connection.connected_at,
+    },
+    daily: daily as Record<string, unknown> | null,
+    sleep: sleep as Record<string, unknown> | null,
+    recentActivities: (activities ?? []) as Array<Record<string, unknown>>,
+    readinessAssessment: readiness as Record<string, unknown> | null,
+  };
+}

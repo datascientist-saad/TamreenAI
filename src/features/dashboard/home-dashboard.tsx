@@ -21,10 +21,12 @@ import { WorkoutCard } from "@/components/ui/workout-card";
 import { ReadinessCard } from "@/features/dashboard/readiness-card";
 import { RacePrepCard } from "@/features/events/race-prep-card";
 import { ProposedChangesPanel } from "@/features/plan/proposed-changes";
+import { GarminHealthStrip } from "@/features/garmin/health-strip";
 import { WhoopMetrics } from "@/features/whoop/metrics";
 import { withReturnTo } from "@/lib/navigation";
 import { greeting, shiftIsoDate, sportLabel } from "@/lib/utils";
 import type { RacePrepSnapshot } from "@/services/events/race-prep";
+import type { GarminSnapshot } from "@/services/wearables/garmin-load";
 import type { WhoopMetricView } from "@/services/wearables/whoop";
 
 type TodayWorkout = {
@@ -84,6 +86,7 @@ export type HomeDashboardProps = {
   insight: { id: string; title: string; body: string; factors: unknown; proposed_changes?: unknown } | null;
   conflict: { title: string; explanation: string } | null;
   whoop: { status: string; metrics: WhoopMetricView[] } | null;
+  garmin?: GarminSnapshot | null;
   recovery?: {
     eventId: string;
     eventName: string;
@@ -107,6 +110,7 @@ export function HomeDashboard({
   insight,
   conflict,
   whoop,
+  garmin = null,
   event,
   events = [],
   racePrepEvent = null,
@@ -207,6 +211,7 @@ export function HomeDashboard({
 
       <ReadinessCard readiness={readiness} compact />
       {readiness?.blocked_for_safety ? <SafetyBanner /> : null}
+      <GarminHealthStrip snapshot={garmin} />
 
       <ResumeWorkoutBanner />
 
