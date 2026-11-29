@@ -22,18 +22,37 @@ function statusLabel(status: string, syncStatus: string, mode: string) {
   return "Not connected";
 }
 
+function missingConfigCopy(missing: string[] | undefined): string {
+  const gaps = new Set(missing ?? []);
+  const lines: string[] = [];
+  if (gaps.has("personal_api_key")) lines.push("GARMIN_PERSONAL_API_KEY");
+  if (gaps.has("personal_mode_flag")) lines.push("GARMIN_PERSONAL_MODE_ENABLED=true");
+  if (gaps.has("encryption_key") && gaps.has("personal_api_key")) {
+    lines.push("WEARABLE_TOKEN_ENCRYPTION_KEY (16+ chars) — or a Personal API key alone once the key is set");
+  } else if (gaps.has("encryption_key")) {
+    lines.push("WEARABLE_TOKEN_ENCRYPTION_KEY (16+ chars)");
+  }
+  if (!lines.length) {
+    return "Garmin env vars are missing on this server. Add them in Vercel → Settings → Environment Variables (Production + Preview), then redeploy.";
+  }
+  return `Add these on Vercel (Production + Preview), then redeploy: ${lines.join(", ")}.`;
+}
+
 export function GarminConnectCard({
   configured,
   personalConfigured,
   snapshot,
   noticeCode,
   compact = false,
+  missingConfig,
 }: {
   configured: boolean;
   personalConfigured: boolean;
   snapshot: GarminSnapshot;
   noticeCode?: string;
   compact?: boolean;
+  /** Non-secret checklist codes from garminConfigStatus().missing */
+  missingConfig?: string[];
 }) {
   const notice = garminNotice(noticeCode);
   const { connection, daily, sleep, recentActivities } = snapshot;
@@ -118,11 +137,7 @@ export function GarminConnectCard({
         ) : null}
 
         {!configured && !personalConfigured ? (
-          <p className="text-sm text-muted">
-            Set <code className="text-xs">GARMIN_PERSONAL_API_KEY</code>,{" "}
-            <code className="text-xs">GARMIN_PERSONAL_MODE_ENABLED=true</code>, and{" "}
-            <code className="text-xs">WEARABLE_TOKEN_ENCRYPTION_KEY</code> (16+ chars) to link your Garmin account.
-          </p>
+          <p className="text-sm text-muted">{missingConfigCopy(missingConfig)}</p>
         ) : null}
 
         {linked ? (

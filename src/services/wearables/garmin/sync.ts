@@ -241,10 +241,24 @@ export async function connectGarminPersonalMode(
       // Keep stable personal fallback id.
     }
   }
-  await storeGarminAuthorization(supabase, userId, token, garminUserId, config, {
-    mode: "personal",
-    permissions: ["personal"],
-  });
+  try {
+    await storeGarminAuthorization(supabase, userId, token, garminUserId, config, {
+      mode: "personal",
+      permissions: ["personal"],
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "store_failed";
+    await saveConnection(supabase, userId, {
+      status: "error",
+      externalAthleteId: garminUserId,
+      connectedAt: null,
+      lastSyncAt: null,
+      lastError: message.slice(0, 280),
+      syncStatus: "error",
+      mode: "personal",
+    }).catch(() => undefined);
+    return { ok: false, code: "store" };
+  }
   // Personal API is pull-based — import a recent window immediately after linking.
   await syncGarminAccount(supabase, userId, config, { fetchImpl }).catch(() => undefined);
   return { ok: true, code: "personal_connected" };

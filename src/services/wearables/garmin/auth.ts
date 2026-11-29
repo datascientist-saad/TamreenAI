@@ -264,7 +264,7 @@ export function garminNotice(code: string | undefined): string | null {
     state: "Garmin authorization state did not match. Try connecting again.",
     exchange: "Garmin could not exchange the authorization code or Personal API key.",
     profile: "Garmin connected but the user id could not be verified.",
-    "missing-config": "Garmin integration is not configured on this server.",
+    "missing-config": "Garmin is not configured on this server. Set GARMIN_PERSONAL_API_KEY and GARMIN_PERSONAL_MODE_ENABLED=true on Vercel (Production + Preview), then redeploy.",
     disabled: "Garmin integration is disabled (GARMIN_INTEGRATION_ENABLED).",
     revoked: "Garmin access was revoked. Reconnect to continue syncing.",
     expired: "Garmin authorization expired. Reconnect to continue.",
@@ -273,6 +273,7 @@ export function garminNotice(code: string | undefined): string | null {
     export_disabled: "Workout export to Garmin is disabled until Training API access is enabled.",
     live_unsupported: "True live streaming requires authorized Companion SDK access on a native app.",
     sync_failed: "Garmin Personal API sync failed. Try Sync Now again.",
+    store: "Garmin authorized, but saving the connection failed. Check database permissions and try again.",
   };
   return messages[code] ?? null;
 }

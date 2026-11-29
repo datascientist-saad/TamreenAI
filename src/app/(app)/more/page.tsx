@@ -9,7 +9,7 @@ import { googlePhotoUrl, portraitChoice } from "@/lib/portrait";
 import { sportLabels, type SportSlug } from "@/lib/sports";
 import { submitFeedback, signOut } from "@/server/actions";
 import { requireUser } from "@/server/guard";
-import { garminConfiguredForOauth, garminConfiguredForPersonal } from "@/services/wearables/garmin/config";
+import { garminConfiguredForOauth, garminConfiguredForPersonal, garminConfigStatus } from "@/services/wearables/garmin/config";
 import { loadGarminSnapshot } from "@/services/wearables/garmin-load";
 import { loadStravaSnapshot } from "@/services/wearables/strava-load";
 import { loadWhoopSnapshot } from "@/services/wearables/whoop-load";
@@ -57,6 +57,7 @@ const journeyGroups = [
 export default async function MorePage({ searchParams }: { searchParams: Promise<{ whoop?: string; strava?: string; garmin?: string }> }) {
   const query = await searchParams;
   const { supabase, user } = await requireUser();
+  const garminStatus = garminConfigStatus();
   const [{ data: roles }, { data: profile }, { data: athlete }, { data: sportRows }, { data: primaryGoalRow }, whoop, strava, garmin] = await Promise.all([
     supabase.from("user_roles").select("role").eq("user_id", user.id).is("revoked_at", null),
     supabase.from("profiles").select("full_name, avatar_path, updated_at").eq("id", user.id).maybeSingle(),
@@ -133,6 +134,7 @@ export default async function MorePage({ searchParams }: { searchParams: Promise
               personalConfigured={garminConfiguredForPersonal()}
               snapshot={garmin}
               noticeCode={query.garmin}
+              missingConfig={garminStatus.missing}
               compact
             />
           </div>
