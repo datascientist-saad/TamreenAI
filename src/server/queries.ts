@@ -2,6 +2,7 @@ import { blankOnboardingDraft, type OnboardingDraft } from "@/lib/onboarding-dra
 import { goalOptions, sportSlugs, type SportSlug } from "@/lib/sports";
 import { daysUntil, hourInTimeZone, shiftIsoDate, todayInTimeZone } from "@/lib/utils";
 import { loadGarminSnapshot } from "@/services/wearables/garmin-load";
+import { loadStravaSnapshot } from "@/services/wearables/strava-load";
 import { loadWhoopSnapshot } from "@/services/wearables/whoop-load";
 import { requireUser } from "./guard";
 
@@ -49,6 +50,8 @@ export async function loadHome() {
     recommendation,
     whoop,
     garmin,
+    strava,
+    primaryGoalRow,
   ] = await Promise.all([
     shell.supabase
       .from("workouts")
@@ -85,6 +88,7 @@ export async function loadHome() {
       .is("deleted_at", null)
       .gte("starts_on", today)
       .neq("status", "cancelled")
+      .neq("status", "completed")
       .order("starts_on")
       .limit(6),
     shell.supabase
@@ -116,7 +120,14 @@ export async function loadHome() {
       .limit(1)
       .maybeSingle(),
     loadWhoopSnapshot(shell.supabase, shell.user.id, 1),
-    loadGarminSnapshot(shell.supabase, shell.user.id, 3),
+    loadGarminSnapshot(shell.supabase, shell.user.id, 5),
+    loadStravaSnapshot(shell.supabase, shell.user.id),
+    shell.supabase
+      .from("athlete_goals")
+      .select("is_primary, goals(slug, name)")
+      .eq("user_id", shell.user.id)
+      .eq("is_primary", true)
+      .maybeSingle(),
   ]);
   const latestScores = new Map<string, NonNullable<typeof scores.data>[number]>();
   for (const score of scores.data ?? []) {
@@ -227,6 +238,21 @@ export async function loadHome() {
     }
     : null;
 
+  const goalRelation = primaryGoalRow.data?.goals;
+  const goalRow = Array.isArray(goalRelation) ? goalRelation[0] : goalRelation;
+  const primaryGoal = goalRow && typeof goalRow === "object"
+    ? {
+      slug: typeof (goalRow as { slug?: string }).slug === "string" ? (goalRow as { slug: string }).slug : "general_hybrid",
+      name: typeof (goalRow as { name?: string }).name === "string"
+        ? (goalRow as { name: string }).name
+        : "General hybrid",
+    }
+    : { slug: "general_hybrid", name: "General hybrid" };
+
+  const primaryEvent = mappedEvents.find((row) => row.priority === "primary")
+    ?? mappedEvents[0]
+    ?? null;
+
   return {
     ...shell,
     today,
@@ -237,7 +263,7 @@ export async function loadHome() {
     readiness: readiness.data,
     scores: [...latestScores.values()],
     events: mappedEvents,
-    event: mappedEvents[0] ?? null,
+    event: primaryEvent,
     racePrepEvent,
     insight: insight.data,
     conflicts: conflicts.data ?? [],
@@ -245,6 +271,8 @@ export async function loadHome() {
     plan: recommendation.data,
     whoop,
     garmin,
+    strava,
+    primaryGoal,
     recovery: recoveryEvent,
   };
 }

@@ -12,7 +12,7 @@ export function RecordsViewTabs({ view }: { view: RecordsView }) {
   const range = params.get("range") ?? "30d";
 
   return (
-    <nav className="flex gap-1 overflow-x-auto overscroll-x-contain pb-0.5" aria-label="Records views">
+    <nav className="flex gap-0.5 overflow-x-auto overscroll-x-contain border-b border-line pb-px" aria-label="Records views">
       {RECORDS_VIEWS.map((tab) => {
         const href = `/records?view=${tab.id}&range=${range}`;
         const active = view === tab.id;
@@ -22,8 +22,10 @@ export function RecordsViewTabs({ view }: { view: RecordsView }) {
             href={href}
             scroll={false}
             className={cn(
-              "shrink-0 rounded-full px-3.5 py-2 text-sm font-semibold transition-colors",
-              active ? "bg-maroon text-white" : "bg-card text-muted ring-1 ring-line hover:text-ink",
+              "shrink-0 border-b-2 px-3 py-2 text-sm font-semibold transition-colors",
+              active
+                ? "border-maroon text-ink"
+                : "border-transparent text-muted hover:text-ink",
             )}
             aria-current={active ? "page" : undefined}
           >
@@ -37,13 +39,16 @@ export function RecordsViewTabs({ view }: { view: RecordsView }) {
 
 export function RecordsRangeTabs({ view, range }: { view: RecordsView; range: string }) {
   return (
-    <div className="flex flex-wrap gap-2" role="group" aria-label="Time range">
+    <div className="flex flex-wrap gap-1" role="group" aria-label="Time range">
       {RANGES.map((item) => (
         <Link
           key={item}
           href={`/records?view=${view}&range=${item}`}
           scroll={false}
-          className={cn("btn btn-sm", range === item ? "btn-primary" : "btn-ghost")}
+          className={cn(
+            "rounded-[var(--radius-sm)] px-2.5 py-1.5 text-xs font-semibold transition-colors",
+            range === item ? "bg-maroon text-white" : "text-muted hover:bg-elevated hover:text-ink",
+          )}
           aria-pressed={range === item}
         >
           {item}

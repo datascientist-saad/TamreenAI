@@ -17,24 +17,24 @@ export default async function RecordsPage({
 
   const titles: Record<string, { title: string; lede: string }> = {
     overview: {
-      title: "Performance board",
-      lede: "PRs, baselines, Garmin, and Strava in one analytical board — charts first.",
+      title: "Records",
+      lede: "PRs, volume, and connected-app signals in one place.",
     },
     marks: {
       title: "Personal marks",
-      lede: "Compare PRs, baselines, and Garmin-derived bests with relative scales.",
+      lede: "PRs, baselines, and Garmin bests side by side.",
     },
     garmin: {
-      title: "Garmin analytics",
-      lede: "Activities, steps, sleep, HRV, body battery, and training stress pulled from Garmin.",
+      title: "Garmin",
+      lede: "Steps, sleep, HRV, body battery, and activities from your watch.",
     },
     trends: {
       title: "Trends",
-      lede: "Time-series across volume, recovery signals, and personal records.",
+      lede: "Volume and recovery over the selected range.",
     },
     sports: {
       title: "By sport",
-      lede: "Sport-by-sport marks and session history from Tamreen, Garmin, and Strava.",
+      lede: "Marks and sessions from Tamreen, Garmin, and Strava.",
     },
   };
   const copy = titles[data.view] ?? titles.overview;

@@ -2929,6 +2929,50 @@ export async function completeEventCheckIn(input: {
     updated_at: new Date().toISOString(),
   }).eq("id", input.eventId).eq("owner_user_id", user.id);
 
+  // Drop completed event from further training focus: promote the next secondary
+  // (or practice) to primary. If nothing remains, plan generation falls back to
+  // the athlete's onboarding primary goal via pickAnchorEvent → null.
+  const { pickNextPrimaryAfterCompletion } = await import("@/services/events/priority-promotion");
+  const { todayInTimeZone } = await import("@/lib/utils");
+  const { data: athleteTz } = await supabase
+    .from("athlete_profiles")
+    .select("timezone")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  const today = todayInTimeZone(athleteTz?.timezone || "Asia/Qatar");
+  const { data: remainingEvents } = await supabase
+    .from("events")
+    .select("id, name, starts_on, priority, status")
+    .eq("owner_user_id", user.id)
+    .is("deleted_at", null)
+    .neq("id", input.eventId)
+    .neq("status", "cancelled")
+    .neq("status", "completed")
+    .gte("starts_on", today)
+    .order("starts_on");
+  const nextPrimary = pickNextPrimaryAfterCompletion(
+    (remainingEvents ?? []).map((row) => ({
+      id: row.id,
+      name: row.name,
+      startsOn: row.starts_on,
+      priority: (row.priority as "primary" | "secondary" | "practice") || "secondary",
+      status: row.status,
+    })),
+    input.eventId,
+  );
+  if (nextPrimary && nextPrimary.priority !== "primary") {
+    await supabase
+      .from("events")
+      .update({ priority: "primary", updated_at: new Date().toISOString() })
+      .eq("id", nextPrimary.id)
+      .eq("owner_user_id", user.id);
+    await runEventAwareRecalculation(supabase, user.id, {
+      trigger: "priority_change",
+      eventId: nextPrimary.id,
+      createProposal: true,
+    });
+  }
+
   const recovery = subject
     ? buildPostEventRecovery(subject, event.ends_on || event.starts_on, {
       completed: input.completed,
