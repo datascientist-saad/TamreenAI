@@ -124,7 +124,7 @@ export function GarminWatchControls({
           id={panelId}
           role="dialog"
           aria-label="Garmin device details"
-          className="absolute right-0 top-[calc(100%+0.4rem)] z-30 w-[min(20rem,calc(100vw-2rem))] rounded-[var(--radius-md)] border border-line bg-card p-3 shadow-lg"
+          className="absolute right-0 top-[calc(100%+0.4rem)] z-50 w-[min(20rem,calc(100vw-2rem))] rounded-[var(--radius-md)] border border-line bg-card p-3 shadow-lg"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">

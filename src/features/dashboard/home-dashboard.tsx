@@ -231,16 +231,16 @@ export function HomeDashboard({
 
   return (
     <main className="home-shell mx-auto grid w-full min-w-0 max-w-5xl gap-3 px-4 py-4 *:min-w-0 sm:gap-4 sm:py-5">
-      <section className="home-hero relative overflow-hidden rounded-[var(--radius-lg)] border border-line p-4 sm:p-5">
-        <div className="home-hero-glow" aria-hidden />
-        <header className="relative z-[1] flex items-start justify-between gap-3">
+      <section className="home-hero relative rounded-[var(--radius-lg)] border border-line p-4 sm:p-5">
+        <div className="home-hero-glow pointer-events-none overflow-hidden rounded-[var(--radius-lg)]" aria-hidden />
+        <header className="relative z-20 flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="caption">{dateLabel}</p>
             <h1 className="page-title mt-0.5">{greeting(name, hour)}</h1>
             <p className="mt-1.5 max-w-xl text-sm text-muted">{focusLine}</p>
             {isDemo ? <div className="mt-2"><DemoBanner /></div> : null}
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="relative z-30 flex shrink-0 items-center gap-1">
             <GarminWatchControls snapshot={garmin} returnTo="/home" />
             <Link href="/notifications" className="btn btn-ghost btn-sm min-h-11 min-w-11" aria-label="Notifications">
               <Bell size={16} strokeWidth={1.75} aria-hidden />
