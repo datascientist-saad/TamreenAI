@@ -4,27 +4,34 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import {
+  Activity,
   Bell,
   CalendarDays,
+  ChartNoAxesCombined,
+  ChevronRight,
   ClipboardCheck,
   Flag,
   Heart,
   Sparkles,
+  Timer,
   Utensils,
 } from "lucide-react";
 import { DemoBanner, SafetyBanner } from "@/components/states";
 import { ResumeWorkoutBanner } from "@/components/resume-workout";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InsightCard } from "@/components/ui/insight-card";
+import { MetricCard } from "@/components/ui/metric-card";
 import { ProgressIndicator } from "@/components/ui/progress-indicator";
 import { WorkoutCard } from "@/components/ui/workout-card";
+import { LoadChart } from "@/features/dashboard/load-chart";
 import { ReadinessCard } from "@/features/dashboard/readiness-card";
 import { RacePrepCard } from "@/features/events/race-prep-card";
 import { ProposedChangesPanel } from "@/features/plan/proposed-changes";
 import { GarminHealthStrip } from "@/features/garmin/health-strip";
 import { WhoopMetrics } from "@/features/whoop/metrics";
+import { readinessTone, recommendationLabel } from "@/lib/fitness";
 import { withReturnTo } from "@/lib/navigation";
-import { greeting, shiftIsoDate, sportLabel } from "@/lib/utils";
+import { cn, formatDuration, greeting, shiftIsoDate, sportLabel } from "@/lib/utils";
 import type { RacePrepSnapshot } from "@/services/events/race-prep";
 import type { GarminSnapshot } from "@/services/wearables/garmin-load";
 import type { WhoopMetricView } from "@/services/wearables/whoop";
@@ -107,6 +114,8 @@ export function HomeDashboard({
   weekWorkouts,
   readiness,
   scores,
+  points,
+  target,
   insight,
   conflict,
   whoop,
@@ -122,12 +131,17 @@ export function HomeDashboard({
   const [insightDone, setInsightDone] = useState(false);
   const [showInsightDetail, setShowInsightDetail] = useState(false);
   const overall = scores.find((score) => score.dimension === "overall");
+  const sportScores = scores
+    .filter((score) => score.dimension !== "overall" && score.score != null)
+    .slice(0, 4);
   const factors = Array.isArray(insight?.factors) ? insight.factors as Array<{ label: string; detail: string }> : [];
   const activeEvents = events.length ? events : event ? [event] : [];
   const completedWeek = weekWorkouts.filter((w) => w.status === "completed").length;
   const plannedWeek = weekWorkouts.length;
   const weekMinutes = weekWorkouts.reduce((sum, w) => sum + (w.duration_min ?? 0), 0);
+  const weekLoad = points.reduce((sum, point) => sum + point.load, 0);
   const todayEvent = activeEvents.find((item) => item.days === 0) ?? null;
+  const upcomingEvent = activeEvents.find((item) => item.days > 0) ?? activeEvents[0] ?? null;
   const eventSessions = todayWorkouts.filter((w) => w.intensity === "race" || /event|race|marathon|triathlon|ironman/i.test(w.title));
   const orderedToday = [...todayWorkouts].sort((a, b) => {
     const aDone = a.status === "completed" ? 1 : 0;
@@ -156,6 +170,12 @@ export function HomeDashboard({
   const isRaceDay = Boolean(todayEvent) || prep?.phase === "race_day";
   const showUpcomingRaceRow = Boolean(prep && prepEventId && !isRaceDay && prep.phase !== "recover" && prep.phase !== "result");
   const isRecoveryDay = prep?.phase === "fuel" && prep.daysUntil === 1 && !todayEvent;
+
+  const readinessScore = readiness?.overall == null ? null : Number(readiness.overall);
+  const readinessHint = recommendationLabel(
+    readiness?.train_recommendation ?? (readinessScore == null ? null : "train_as_planned"),
+  );
+  const readinessToneValue = readinessTone(readinessScore);
 
   const proposed = Array.isArray(insight?.proposed_changes)
     ? (insight.proposed_changes as Array<Record<string, unknown>>).map((row, index) => ({
@@ -193,38 +213,97 @@ export function HomeDashboard({
     ? `/events/${prepEventId}/prep?from=${encodeURIComponent("/home")}`
     : null;
 
-  return (
-    <main className="mx-auto grid w-full min-w-0 max-w-5xl gap-4 px-4 py-4 *:min-w-0 sm:py-5">
-      <header className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="caption">{dateLabel}</p>
-          <h1 className="page-title mt-0.5">{greeting(name, hour)}</h1>
-          {isDemo ? <div className="mt-2"><DemoBanner /></div> : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Link href="/notifications" className="btn btn-ghost btn-sm min-h-11 min-w-11" aria-label="Notifications">
-            <Bell size={16} strokeWidth={1.75} aria-hidden />
-          </Link>
-          <Link href="/profile" className="btn btn-ghost btn-sm">Profile</Link>
-        </div>
-      </header>
+  const performanceHref = overall?.score != null
+    ? withReturnTo("/progress/overall", todayReturn)
+    : "/progress";
 
-      <ReadinessCard readiness={readiness} compact />
+  return (
+    <main className="home-shell mx-auto grid w-full min-w-0 max-w-5xl gap-5 px-4 py-4 *:min-w-0 sm:py-6">
+      <section className="home-hero relative overflow-hidden rounded-[var(--radius-lg)] border border-line p-4 sm:p-5">
+        <div className="home-hero-glow" aria-hidden />
+        <header className="relative z-[1] flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="caption">{dateLabel}</p>
+            <h1 className="page-title mt-0.5">{greeting(name, hour)}</h1>
+            <p className="mt-1.5 max-w-xl text-sm text-muted">
+              {nextWorkout && nextWorkout.status !== "completed"
+                ? `Focus: ${nextWorkout.title}`
+                : upcomingEvent
+                  ? upcomingEvent.days === 0
+                    ? `Race day · ${upcomingEvent.name}`
+                    : `${upcomingEvent.name} in ${upcomingEvent.days} day${upcomingEvent.days === 1 ? "" : "s"}`
+                  : readinessHint}
+            </p>
+            {isDemo ? <div className="mt-2"><DemoBanner /></div> : null}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Link href="/notifications" className="btn btn-ghost btn-sm min-h-11 min-w-11" aria-label="Notifications">
+              <Bell size={16} strokeWidth={1.75} aria-hidden />
+            </Link>
+            <Link href="/profile" className="btn btn-ghost btn-sm">Profile</Link>
+          </div>
+        </header>
+
+        <div className="relative z-[1] mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <MetricCard
+            label="Readiness"
+            value={readinessScore == null ? "—" : Math.round(readinessScore)}
+            hint={readinessHint}
+            icon={Activity}
+            href={readinessScore == null ? "/recovery?tab=checkin" : "/recovery"}
+            tone={readinessToneValue === "none" ? "brand" : readinessToneValue}
+          />
+          <MetricCard
+            label="Performance"
+            value={overall?.score == null ? "—" : Math.round(Number(overall.score))}
+            hint={overall?.explanation ?? "Open score breakdown"}
+            icon={ChartNoAxesCombined}
+            href={performanceHref}
+            tone="brand"
+          />
+          <MetricCard
+            label="This week"
+            value={`${completedWeek}/${Math.max(plannedWeek, 0)}`}
+            hint={plannedWeek ? `${weekMinutes} min planned` : "No sessions yet"}
+            icon={CalendarDays}
+            href="/plan"
+          />
+          <MetricCard
+            label="Load"
+            value={Math.round(weekLoad)}
+            hint={target ? `Daily target ~${target}` : "Training load"}
+            icon={Timer}
+            href="/analytics?metric=load&range=7d"
+          />
+        </div>
+      </section>
+
+      <ReadinessCard readiness={readiness} />
       {readiness?.blocked_for_safety ? <SafetyBanner /> : null}
-      <GarminHealthStrip snapshot={garmin} />
+
+      <section className="grid gap-2">
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <h2 className="section-title">Body signals</h2>
+          <Link className="text-sm font-semibold text-maroon" href="/health">Health</Link>
+        </div>
+        <GarminHealthStrip snapshot={garmin} />
+      </section>
 
       <ResumeWorkoutBanner />
 
       {recovery ? (
         <section className="app-card grid gap-3 border-l-2 border-l-maroon p-4">
-          <div className="flex items-start justify-between gap-2">
+          <Link
+            href={eventHref(recovery.eventId)}
+            className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon"
+          >
             <div>
               <p className="text-sm font-semibold text-ink">Post-event recovery</p>
               <h2 className="mt-1 text-lg font-bold">{recovery.eventName}</h2>
               <p className="caption mt-1">~{recovery.recoveryDays} easy days · through {recovery.endDate}</p>
             </div>
-            <Link className="btn btn-ghost btn-sm" href={eventHref(recovery.eventId)}>Open</Link>
-          </div>
+            <ChevronRight size={18} className="mt-1 shrink-0 text-muted" aria-hidden />
+          </Link>
           {recovery.medicalGuidance ? (
             <p className="text-sm text-danger">{recovery.medicalGuidance}</p>
           ) : (
@@ -250,7 +329,7 @@ export function HomeDashboard({
         </div>
 
         {todayEvent && prep ? (
-          <article className="app-card grid gap-3 p-4">
+          <Link href={prepHref ?? eventHref(todayEvent.id)} className="app-card grid gap-3 p-4 transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon">
             <div className="flex items-start gap-3">
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-maroon-soft text-maroon">
                 <Flag size={18} strokeWidth={1.75} aria-hidden />
@@ -265,13 +344,12 @@ export function HomeDashboard({
                 </p>
                 <p className="mt-1 text-sm text-muted">{prep.kitProgress.label}</p>
               </div>
+              <ChevronRight size={18} className="mt-1 shrink-0 text-muted" aria-hidden />
             </div>
-            <Link className="btn btn-primary w-full sm:w-auto" href={prepHref ?? eventHref(todayEvent.id)}>
-              Open Race Prep
-            </Link>
-          </article>
+            <span className="btn btn-primary w-full sm:w-auto pointer-events-none">Open Race Prep</span>
+          </Link>
         ) : todayEvent ? (
-          <article className="app-card grid gap-3 p-4">
+          <Link href={`/events/${todayEvent.id}/prep?from=${encodeURIComponent("/home")}`} className="app-card grid gap-3 p-4 transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon">
             <div className="flex items-start gap-3">
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-maroon-soft text-maroon">
                 <Flag size={18} strokeWidth={1.75} aria-hidden />
@@ -282,11 +360,10 @@ export function HomeDashboard({
                   The event replaces ordinary training today.
                 </p>
               </div>
+              <ChevronRight size={18} className="mt-1 shrink-0 text-muted" aria-hidden />
             </div>
-            <Link className="btn btn-primary w-full sm:w-auto" href={`/events/${todayEvent.id}/prep?from=${encodeURIComponent("/home")}`}>
-              Open Race Prep
-            </Link>
-          </article>
+            <span className="btn btn-primary w-full sm:w-auto pointer-events-none">Open Race Prep</span>
+          </Link>
         ) : isRecoveryDay ? (
           <article className="app-card grid gap-3 p-4">
             <div className="flex items-start gap-3">
@@ -338,7 +415,7 @@ export function HomeDashboard({
                 href={withReturnTo(`/train/${nextWorkout.id}`, todayReturn)}
                 actionLabel={
                   nextWorkout.status === "completed"
-                    ? "View"
+                    ? "View details"
                     : nextWorkout.camera
                       ? "Start workout · camera ready"
                       : "Start workout"
@@ -351,13 +428,18 @@ export function HomeDashboard({
                   <li key={workout.id}>
                     <Link
                       href={withReturnTo(`/train/${workout.id}`, todayReturn)}
-                      className="flex min-h-12 items-center gap-3 px-2 py-2.5"
+                      className="flex min-h-12 items-center gap-3 px-2 py-2.5 transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon"
                     >
                       <span className="grid h-8 w-8 place-items-center rounded-full bg-elevated text-xs font-bold text-muted">{index + 1}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-semibold">{workout.title}</span>
-                        <span className="caption">{sportLabel(workout.sport)}{workout.status === "completed" ? " · Done" : ""}</span>
+                        <span className="caption">
+                          {sportLabel(workout.sport)}
+                          {workout.duration_min != null ? ` · ${formatDuration(workout.duration_min)}` : ""}
+                          {workout.status === "completed" ? " · Done" : ""}
+                        </span>
                       </span>
+                      <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden />
                     </Link>
                   </li>
                 ))}
@@ -436,57 +518,120 @@ export function HomeDashboard({
       ) : null}
 
       {conflict ? (
-        <article className="app-card border-l-2 border-l-danger p-4">
+        <Link
+          href="/conflicts"
+          className="app-card block border-l-2 border-l-danger p-4 transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon"
+        >
           <p className="text-sm font-semibold text-danger">{conflict.title}</p>
           <p className="mt-1 text-sm text-muted">{conflict.explanation}</p>
-          <Link className="btn btn-primary mt-3 w-full sm:w-auto" href="/conflicts">Resolve</Link>
-        </article>
+          <span className="btn btn-primary mt-3 w-full sm:w-auto pointer-events-none">Resolve</span>
+        </Link>
       ) : null}
 
-      <section className="app-card grid gap-3 p-4">
+      <section className="app-card grid gap-4 p-4">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="section-title">This week</h2>
-          <Link className="text-sm font-semibold text-maroon" href="/progress">Progress</Link>
+          <h2 className="section-title">Week at a glance</h2>
+          <Link className="inline-flex items-center gap-1 text-sm font-semibold text-maroon" href="/progress">
+            Progress
+            <ChevronRight size={14} strokeWidth={1.75} aria-hidden />
+          </Link>
         </div>
-        <ProgressIndicator
-          value={completedWeek}
-          max={Math.max(plannedWeek, 1)}
-          label={`${completedWeek}/${plannedWeek} sessions · ${weekMinutes} min planned`}
-        />
-        {overall?.score != null ? (
-          <p className="text-sm text-muted">
-            Performance score <span className="metric font-bold text-ink">{overall.score}</span>
-            {overall.explanation ? ` · ${overall.explanation}` : ""}
-          </p>
-        ) : null}
+        <Link
+          href="/plan"
+          className="grid gap-2 rounded-[var(--radius-sm)] transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon"
+        >
+          <ProgressIndicator
+            value={completedWeek}
+            max={Math.max(plannedWeek, 1)}
+            label={`${completedWeek}/${plannedWeek} sessions · ${weekMinutes} min planned`}
+          />
+        </Link>
         <WeekDots today={today} workouts={weekWorkouts} />
+        {points.length > 0 ? (
+          <Link
+            href="/analytics?metric=load&range=7d"
+            className="block rounded-[var(--radius-sm)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon"
+            aria-label="Open training load analytics"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted">Training load</p>
+              <p className="caption">Tap for details</p>
+            </div>
+            <LoadChart points={points} target={target} />
+          </Link>
+        ) : null}
       </section>
 
+      {sportScores.length > 0 ? (
+        <section className="grid gap-2">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <h2 className="section-title">Sport scores</h2>
+            <Link className="text-sm font-semibold text-maroon" href="/progress">All</Link>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {sportScores.map((score) => (
+              <MetricCard
+                key={score.dimension}
+                label={score.dimension.replaceAll("_", " ")}
+                value={score.score == null ? "—" : Math.round(Number(score.score))}
+                hint={score.explanation ?? "Open trend"}
+                href={withReturnTo(`/progress/${score.dimension}`, todayReturn)}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {whoop ? (
-        <article className="app-card p-4">
+        <section className="app-card p-4">
           <div className="flex items-center justify-between gap-3">
             <h2 className="section-title">WHOOP</h2>
-            <Link className="text-sm font-semibold text-maroon" href="/more">Manage</Link>
+            <Link className="inline-flex items-center gap-1 text-sm font-semibold text-maroon" href="/recovery">
+              Details
+              <ChevronRight size={14} strokeWidth={1.75} aria-hidden />
+            </Link>
           </div>
           <div className="mt-3">
             <WhoopMetrics metrics={whoop.metrics} compact />
           </div>
-        </article>
+        </section>
       ) : null}
 
-      <section className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {nextWorkout && !todayEvent ? (
-          <QuickAction href={withReturnTo(`/train/${nextWorkout.id}`, todayReturn)} icon={Sparkles} label="Start workout" />
-        ) : (
-          <QuickAction href="/train" icon={Sparkles} label="Train" />
-        )}
-        <QuickAction href="/recovery?tab=checkin" icon={ClipboardCheck} label="Check-in" />
-        <QuickAction href="/health" icon={Heart} label="Health" />
-        {todayEvent || nextWorkout ? (
-          <QuickAction href="/nutrition" icon={Utensils} label="Fueling" />
-        ) : (
-          <QuickAction href="/plan?tab=events" icon={Flag} label="Events" />
-        )}
+      {upcomingEvent && !todayEvent ? (
+        <Link
+          href={eventHref(upcomingEvent.id)}
+          className="app-card flex items-center gap-3 p-4 transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon"
+        >
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-maroon-soft text-maroon">
+            <Flag size={18} strokeWidth={1.75} aria-hidden />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-ink">{upcomingEvent.name}</span>
+            <span className="caption">
+              {upcomingEvent.days} day{upcomingEvent.days === 1 ? "" : "s"} out
+              {upcomingEvent.phase ? ` · ${String(upcomingEvent.phase).replaceAll("_", " ")}` : ""}
+            </span>
+          </span>
+          <ChevronRight size={18} className="shrink-0 text-muted" aria-hidden />
+        </Link>
+      ) : null}
+
+      <section className="grid gap-2">
+        <h2 className="section-title px-0.5">Quick access</h2>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {nextWorkout && !todayEvent ? (
+            <QuickAction href={withReturnTo(`/train/${nextWorkout.id}`, todayReturn)} icon={Sparkles} label="Start workout" />
+          ) : (
+            <QuickAction href="/train" icon={Sparkles} label="Train" />
+          )}
+          <QuickAction href="/recovery?tab=checkin" icon={ClipboardCheck} label="Check-in" />
+          <QuickAction href="/health" icon={Heart} label="Health" />
+          {todayEvent || nextWorkout ? (
+            <QuickAction href="/nutrition" icon={Utensils} label="Fueling" />
+          ) : (
+            <QuickAction href="/plan?tab=events" icon={Flag} label="Events" />
+          )}
+        </div>
       </section>
     </main>
   );
@@ -504,10 +649,11 @@ function QuickAction({
   return (
     <Link
       href={href}
-      className="app-card flex min-h-14 items-center gap-2 px-3 py-2.5 text-sm font-semibold transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon"
+      className="app-card home-metric-tile flex min-h-14 items-center gap-2 px-3 py-2.5 text-sm font-semibold transition-[transform,background-color,border-color] duration-150 hover:border-maroon/30 hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon"
     >
       <Icon size={16} strokeWidth={1.75} className="shrink-0 text-maroon" aria-hidden />
-      {label}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <ChevronRight size={14} className="shrink-0 text-muted" aria-hidden />
     </Link>
   );
 }
@@ -531,7 +677,10 @@ function WeekDots({
           <Link
             key={date}
             href={rows[0] ? withReturnTo(`/train/${rows[0].id}`, "/home") : `/plan?day=${date}`}
-            className="grid min-h-11 place-items-center gap-1 rounded-[var(--radius-sm)] py-1.5 text-center hover:bg-elevated"
+            className={cn(
+              "grid min-h-11 place-items-center gap-1 rounded-[var(--radius-sm)] py-1.5 text-center transition-colors hover:bg-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon",
+              date === today && "bg-maroon-soft/50",
+            )}
             title={rows.length ? rows.map((r) => r.title).join(", ") : "Rest"}
           >
             <span className="text-[10px] font-bold uppercase text-muted">{label}</span>

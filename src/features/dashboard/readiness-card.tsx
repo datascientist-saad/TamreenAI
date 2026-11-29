@@ -76,13 +76,13 @@ export function ReadinessCard({
         </div>
       </div>
 
-      <dl className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
-        <Metric icon={Moon} label="Sleep" value={readiness?.sleep} />
-        <Metric icon={Battery} label="Recovery" value={readiness?.recovery} />
-        <Metric icon={Activity} label="Load" value={readiness?.recent_load} />
-        <Metric icon={HeartPulse} label="Muscle" value={readiness?.muscle_fatigue} />
-        <Metric icon={Brain} label="Cardio" value={readiness?.cardio_fatigue} className="col-span-2 sm:col-span-1" />
-      </dl>
+      <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+        <Metric icon={Moon} label="Sleep" value={readiness?.sleep} href="/health/metrics/sleep_score" />
+        <Metric icon={Battery} label="Recovery" value={readiness?.recovery} href="/recovery" />
+        <Metric icon={Activity} label="Load" value={readiness?.recent_load} href="/analytics?metric=load&range=7d" />
+        <Metric icon={HeartPulse} label="Muscle" value={readiness?.muscle_fatigue} href="/recovery?tab=checkin" />
+        <Metric icon={Brain} label="Cardio" value={readiness?.cardio_fatigue} href="/recovery" className="col-span-2 sm:col-span-1" />
+      </div>
 
       {score == null ? (
         <Link className="btn btn-primary mt-4 w-full" href="/recovery?tab=checkin">Complete a check-in</Link>
@@ -133,20 +133,43 @@ function Metric({
   icon: Icon,
   label,
   value,
+  href,
   className,
 }: {
   icon: typeof Moon;
   label: string;
   value: number | null | undefined;
+  href?: string;
   className?: string;
 }) {
-  return (
-    <div className={cn("min-w-0 rounded-[var(--radius-sm)] bg-elevated px-2.5 py-2", className)}>
-      <dt className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+  const content = (
+    <>
+      <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
         <Icon size={12} strokeWidth={1.75} aria-hidden />
         {label}
-      </dt>
-      <dd className="metric text-lg font-bold">{value ?? "—"}</dd>
+      </p>
+      <p className="metric text-lg font-bold">{value ?? "—"}</p>
+    </>
+  );
+
+  if (href) {
+    return (
+      <Link
+        href={href}
+        className={cn(
+          "min-w-0 rounded-[var(--radius-sm)] bg-elevated px-2.5 py-2 transition-colors hover:bg-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-maroon",
+          className,
+        )}
+        aria-label={`${label}: ${value ?? "unavailable"}. Open details.`}
+      >
+        {content}
+      </Link>
+    );
+  }
+
+  return (
+    <div className={cn("min-w-0 rounded-[var(--radius-sm)] bg-elevated px-2.5 py-2", className)}>
+      {content}
     </div>
   );
 }
