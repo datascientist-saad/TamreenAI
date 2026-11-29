@@ -45,7 +45,9 @@ export default async function DevicesPage({
           <div className="mt-4 grid gap-2 border-t border-line pt-4 text-sm">
             <h3 className="font-semibold">Permissions & capabilities</h3>
             <p className="text-muted">
-              Scopes: {garmin.connection.grantedScopes.length ? garmin.connection.grantedScopes.join(", ") : "Default API scopes from app configuration"}
+              {garmin.connection.mode === "personal"
+                ? "Personal API mode is active for your Garmin account."
+                : `Scopes: ${garmin.connection.grantedScopes.length ? garmin.connection.grantedScopes.join(", ") : "Default API scopes from app configuration"}`}
             </p>
             <ul className="grid gap-1 text-muted">
               {(garmin.connection.capabilities.notes ?? []).map((note) => (
@@ -58,10 +60,16 @@ export default async function DevicesPage({
               Workout export {garmin.connection.capabilities.workoutExport ? "on" : "off"} ·
               Live streaming {garmin.connection.capabilities.liveStreaming ? "on" : "off (SDK required)"}
             </p>
-            <p className="text-xs text-muted">
-              Webhook URL for Garmin Developer Portal: <code>/api/garmin/webhook</code>
-              {config?.webhookSecret ? "" : " · set GARMIN_WEBHOOK_SECRET before production."}
-            </p>
+            {garmin.connection.mode !== "personal" ? (
+              <p className="text-xs text-muted">
+                Webhook URL for Garmin Developer Portal: <code>/api/garmin/webhook</code>
+                {config?.webhookSecret ? "" : " · set GARMIN_WEBHOOK_SECRET before production."}
+              </p>
+            ) : (
+              <p className="text-xs text-muted">
+                Personal API uses pull sync. Use Sync Now after your device uploads to Garmin Connect.
+              </p>
+            )}
             <div className="flex flex-wrap gap-2 pt-1">
               <Link className="btn btn-ghost" href="/health">Body & health</Link>
               <Link className="btn btn-ghost" href="/recovery">Readiness</Link>

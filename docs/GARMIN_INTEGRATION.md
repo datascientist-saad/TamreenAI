@@ -38,8 +38,13 @@ Existing WHOOP/Strava modules are unchanged. Training, recovery, nutrition, and 
 ### Personal API (your account only)
 
 1. Garmin Connect → Personal API Key page → Create Key.
-2. Set `GARMIN_PERSONAL_MODE_ENABLED=true` and `GARMIN_PERSONAL_API_KEY=...`
-3. Use **Link Personal API** on `/devices` or `GET /api/garmin/personal`.
+2. Set env vars (OAuth client id/secret not required):
+   - `GARMIN_PERSONAL_MODE_ENABLED=true`
+   - `GARMIN_PERSONAL_API_KEY=...`
+   - `WEARABLE_TOKEN_ENCRYPTION_KEY` (16+ chars)
+   - optionally `GARMIN_INTEGRATION_ENABLED=true` (auto-on when personal mode is configured)
+3. Use **Link Personal API** on `/devices` (or `GET /api/garmin/personal`).
+4. **Sync Now** pulls the last 14 days from official Personal endpoints (`personal.connectapi.garmin.com`): dailies, sleep, activities, HRV, VO2 Max. Tokens are raw JWTs (~24h); the server re-exchanges the API key when stale.
 
 Personal mode is **not** multi-user commercial OAuth. Keep it isolated.
 

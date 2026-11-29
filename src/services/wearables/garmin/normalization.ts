@@ -86,10 +86,15 @@ export function normalizeGarminDaily(raw: Record<string, unknown>): NormalizedDa
     minHeartRate: int(raw.minHeartRateInBeatsPerMinute ?? raw.minHeartRate),
     maxHeartRate: int(raw.maxHeartRateInBeatsPerMinute ?? raw.maxHeartRate),
     avgHeartRate: int(raw.averageHeartRateInBeatsPerMinute ?? raw.averageHeartRate),
-    bodyBatteryCharged: int(bodyBattery?.charged ?? raw.bodyBatteryChargedValue),
-    bodyBatteryDrained: int(bodyBattery?.drained ?? raw.bodyBatteryDrainedValue),
-    bodyBatteryHighest: int(bodyBattery?.highest ?? raw.bodyBatteryHighestValue ?? raw.bodyBatteryMostRecentValue),
-    bodyBatteryLowest: int(bodyBattery?.lowest ?? raw.bodyBatteryLowestValue),
+    bodyBatteryCharged: int(bodyBattery?.charged ?? raw.bodyBatteryChargedValue ?? raw.chargedValue),
+    bodyBatteryDrained: int(bodyBattery?.drained ?? raw.bodyBatteryDrainedValue ?? raw.drainedValue),
+    bodyBatteryHighest: int(
+      bodyBattery?.highest
+      ?? raw.bodyBatteryHighestValue
+      ?? raw.bodyBatteryMostRecentValue
+      ?? raw.maxValue,
+    ),
+    bodyBatteryLowest: int(bodyBattery?.lowest ?? raw.bodyBatteryLowestValue ?? raw.minValue),
     stressAvg: num(raw.averageStressLevel ?? raw.stressAvg),
     stressMax: num(raw.maxStressLevel ?? raw.stressMax),
     spo2Avg: num(raw.averageSpo2 ?? raw.spo2Average),
