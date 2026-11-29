@@ -22,6 +22,7 @@ function refreshPages() {
   revalidatePath("/health");
   revalidatePath("/plan");
   revalidatePath("/analytics");
+  revalidatePath("/records");
 }
 
 export async function syncGarminAction() {
