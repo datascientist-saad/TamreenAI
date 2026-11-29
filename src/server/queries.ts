@@ -164,6 +164,57 @@ export async function loadHome() {
   ]);
   const phaseByEvent = new Map((phases ?? []).map((row) => [row.event_id, row.phase]));
   const prepByEvent = new Map((prepRows ?? []).map((row) => [row.event_id, row]));
+
+  let todayWorkoutRows = todayWorkouts.data ?? [];
+  let weekWorkoutRows = weekWorkouts.data ?? [];
+
+  // Heal race sessions that floated onto later days after the event finished.
+  if (activeRecovery?.event_id) {
+    const { data: completedEvent } = await shell.supabase
+      .from("events")
+      .select("id, starts_on, status")
+      .eq("id", activeRecovery.event_id)
+      .eq("owner_user_id", shell.user.id)
+      .maybeSingle();
+    if (completedEvent) {
+      const { data: healed } = await shell.supabase
+        .from("workouts")
+        .update({
+          status: "completed",
+          scheduled_date: completedEvent.starts_on,
+          why_text: "Event completed — race session marked done.",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("user_id", shell.user.id)
+        .eq("event_id", completedEvent.id)
+        .eq("is_event_session", true)
+        .neq("status", "completed")
+        .is("deleted_at", null)
+        .select("id");
+      if ((healed ?? []).length) {
+        const [healedToday, healedWeek] = await Promise.all([
+          shell.supabase
+            .from("workouts")
+            .select("id, sport, title, duration_min, intensity, objective, why_text, status, importance, expected_load, data_origin, workout_exercises(exercise_library(slug, live_supported))")
+            .eq("user_id", shell.user.id)
+            .eq("scheduled_date", today)
+            .is("deleted_at", null)
+            .order("importance"),
+          shell.supabase
+            .from("workouts")
+            .select("id, scheduled_date, sport, title, duration_min, status")
+            .eq("user_id", shell.user.id)
+            .gte("scheduled_date", today)
+            .lte("scheduled_date", weekEnd)
+            .is("deleted_at", null)
+            .order("scheduled_date"),
+        ]);
+        todayWorkoutRows = healedToday.data ?? [];
+        weekWorkoutRows = healedWeek.data ?? [];
+      }
+    }
+  }
+
   const { buildRacePrepSnapshot, prepWindowOpen } = await import("@/services/events/race-prep");
   const { localDateFromStart, pickDominantEvent } = await import("@/services/events/policy");
   const mappedEvents = (events.data ?? []).map((row) => {
@@ -257,8 +308,8 @@ export async function loadHome() {
     ...shell,
     today,
     hour: hourInTimeZone(shell.timeZone),
-    todayWorkouts: todayWorkouts.data ?? [],
-    weekWorkouts: weekWorkouts.data ?? [],
+    todayWorkouts: todayWorkoutRows,
+    weekWorkouts: weekWorkoutRows,
     weekEnd,
     readiness: readiness.data,
     scores: [...latestScores.values()],

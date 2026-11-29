@@ -229,6 +229,44 @@ describe("event-day replacement", () => {
     );
     assert.ok(!proposals.some((p) => p.originalWorkoutId === "done"));
   });
+
+  it("does not re-insert an event session after the race was completed", () => {
+    const proposals = proposeEventDayReplacements(
+      [{
+        id: "race",
+        date: "2027-03-14",
+        sport: "running",
+        title: "Doha Half",
+        durationMin: 100,
+        intensity: "race",
+        importance: "key",
+        status: "completed",
+        isEventSession: true,
+        eventId: "e1",
+      }],
+      [half],
+    );
+    assert.ok(!proposals.some((p) => p.proposed?.isEventSession));
+  });
+
+  it("does not re-insert when the race session was moved off event day", () => {
+    const proposals = proposeEventDayReplacements(
+      [{
+        id: "race",
+        date: "2027-03-16",
+        sport: "running",
+        title: "Doha Half",
+        durationMin: 100,
+        intensity: "race",
+        importance: "key",
+        status: "moved",
+        isEventSession: true,
+        eventId: "e1",
+      }],
+      [half],
+    );
+    assert.ok(!proposals.some((p) => p.proposed?.isEventSession));
+  });
 });
 
 describe("taper adaptations", () => {

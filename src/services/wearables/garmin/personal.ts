@@ -18,22 +18,39 @@ function daysAgo(n: number, now: Date): string {
   return isoDay(d);
 }
 
+/** Abort hung Garmin Personal API calls so Sync Now cannot spin forever. */
+export const GARMIN_PERSONAL_FETCH_TIMEOUT_MS = 20_000;
+
 export async function personalAuthorizedGet(
   path: string,
   accessToken: string,
   fetchImpl: typeof fetch = fetch,
+  options: { timeoutMs?: number } = {},
 ): Promise<unknown> {
   const url = path.startsWith("http") ? path : `${GARMIN_PERSONAL_BASE_URL}${path}`;
-  const response = await fetchImpl(url, {
-    headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
-  });
-  if (response.status === 204) return null;
-  if (!response.ok) {
-    throw new GarminHttpError(response.status, `Garmin Personal GET ${path} failed (${response.status}).`);
+  const timeoutMs = options.timeoutMs ?? GARMIN_PERSONAL_FETCH_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(url, {
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (response.status === 204) return null;
+    if (!response.ok) {
+      throw new GarminHttpError(response.status, `Garmin Personal GET ${path} failed (${response.status}).`);
+    }
+    const text = await response.text();
+    if (!text) return null;
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new GarminHttpError(408, `Garmin Personal GET ${path} timed out after ${timeoutMs}ms.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  const text = await response.text();
-  if (!text) return null;
-  return JSON.parse(text) as unknown;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

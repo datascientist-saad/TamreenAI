@@ -141,13 +141,15 @@ export function HomeDashboard({
   const todayEvent = activeEvents.find((item) => item.days === 0) ?? null;
   const upcomingEvent = activeEvents.find((item) => (item.priority === "primary") || item.days > 0) ?? activeEvents[0] ?? null;
   const eventSessions = todayWorkouts.filter((w) => w.intensity === "race" || /event|race|marathon|triathlon|ironman/i.test(w.title));
+  const openEventSession = eventSessions.find((w) => w.status !== "completed") ?? null;
   const orderedToday = [...todayWorkouts].sort((a, b) => {
     const aDone = a.status === "completed" ? 1 : 0;
     const bDone = b.status === "completed" ? 1 : 0;
     return aDone - bDone;
   });
-  const primaryToday = todayEvent || eventSessions.length
-    ? (eventSessions[0] ?? null)
+  // Completed race days stay Done — do not keep promoting them as the Start CTA.
+  const primaryToday = todayEvent || openEventSession
+    ? openEventSession
     : (orderedToday.find((w) => w.status !== "completed") ?? orderedToday[0] ?? null);
   const nextWorkout = primaryToday;
   const nextPlanned = weekWorkouts.find((w) => w.scheduled_date > today && w.status !== "completed") ?? null;

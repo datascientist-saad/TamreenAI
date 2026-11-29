@@ -89,7 +89,8 @@ async function saveConnection(
     status: "connected" | "error" | "disconnected" | "pending";
     externalAthleteId: string | null;
     connectedAt: string | null;
-    lastSyncAt: string | null;
+    /** Pass undefined to leave the previous successful sync timestamp untouched. */
+    lastSyncAt?: string | null;
     lastSyncAttemptAt?: string | null;
     lastError?: string | null;
     syncStatus?: string;
@@ -100,13 +101,12 @@ async function saveConnection(
     consentVersion?: string | null;
   },
 ) {
-  const { error } = await supabase.from("wearable_connections").upsert({
+  const row: Record<string, unknown> = {
     user_id: userId,
     provider: "garmin",
     status: fields.status,
     external_athlete_id: fields.externalAthleteId,
     connected_at: fields.connectedAt,
-    last_sync_at: fields.lastSyncAt,
     last_sync_attempt_at: fields.lastSyncAttemptAt ?? null,
     last_error: fields.lastError ?? null,
     sync_status: fields.syncStatus ?? "idle",
@@ -115,7 +115,11 @@ async function saveConnection(
     capabilities: fields.capabilities ?? {},
     mode: fields.mode ?? "oauth",
     consent_version: fields.consentVersion ?? "garmin-v1",
-  }, { onConflict: "user_id,provider" });
+  };
+  if (fields.lastSyncAt !== undefined) {
+    row.last_sync_at = fields.lastSyncAt;
+  }
+  const { error } = await supabase.from("wearable_connections").upsert(row, { onConflict: "user_id,provider" });
   if (error) throw new Error(error.message);
 }
 
@@ -733,14 +737,24 @@ export async function syncGarminAccount(
   const resolved = await resolveAccessToken(supabase, userId, config, fetchImpl, now);
   if ("error" in resolved) return { ok: false, code: resolved.error };
 
+  const credentials = await readCredentials(supabase, userId);
+  const { data: existingConnection } = await supabase
+    .from("wearable_connections")
+    .select("connected_at, external_athlete_id, last_sync_at")
+    .eq("user_id", userId)
+    .eq("provider", "garmin")
+    .maybeSingle();
+
+  // Mark syncing without clearing the last successful sync timestamp — otherwise a hung
+  // pull leaves the UI spinning with no prior sync time to fall back on.
   await saveConnection(supabase, userId, {
     status: "connected",
-    externalAthleteId: (await readCredentials(supabase, userId))?.garmin_user_id ?? null,
-    connectedAt: null,
-    lastSyncAt: null,
+    externalAthleteId: credentials?.garmin_user_id ?? existingConnection?.external_athlete_id ?? null,
+    connectedAt: existingConnection?.connected_at ?? null,
     lastSyncAttemptAt: now.toISOString(),
     syncStatus: "syncing",
     mode: resolved.mode,
+    lastError: null,
   });
 
   let imported = 0;
@@ -748,86 +762,108 @@ export async function syncGarminAccount(
   let details =
     "Token refreshed and backfill/push intake armed. Metrics appear when Garmin delivers authorized data.";
 
-  if (resolved.mode === "personal") {
-    // Personal API has no webhooks — Sync Now pulls official Personal endpoints.
-    try {
-      const pulled = await pullPersonalGarminData(resolved.accessToken, { days: 14, now, fetchImpl });
-      if (pulled.garminUserId) {
-        const credentials = await readCredentials(supabase, userId);
-        if (credentials && credentials.garmin_user_id !== pulled.garminUserId) {
-          await supabase.from("garmin_credentials").update({
-            garmin_user_id: pulled.garminUserId,
-            updated_at: now.toISOString(),
-          }).eq("user_id", userId);
+  try {
+    if (resolved.mode === "personal") {
+      // Personal API has no webhooks — Sync Now pulls official Personal endpoints.
+      try {
+        const pulled = await pullPersonalGarminData(resolved.accessToken, { days: 14, now, fetchImpl });
+        if (pulled.garminUserId) {
+          const latest = await readCredentials(supabase, userId);
+          if (latest && latest.garmin_user_id !== pulled.garminUserId) {
+            await supabase.from("garmin_credentials").update({
+              garmin_user_id: pulled.garminUserId,
+              updated_at: now.toISOString(),
+            }).eq("user_id", userId);
+          }
         }
+        imported += await upsertGarminDailies(supabase, userId, pulled.dailies);
+        imported += await upsertGarminSleeps(supabase, userId, pulled.sleeps);
+        imported += await upsertGarminActivities(supabase, userId, pulled.activities);
+        imported += await upsertGarminHrv(supabase, userId, pulled.hrv);
+        imported += await upsertGarminUserMetrics(supabase, userId, pulled.userMetrics);
+        syncStatus = "idle";
+        details = `Personal API pull imported ${imported} record(s) from the last 14 days.`;
+        await supabase.from("wearable_sync_jobs").upsert({
+          user_id: userId,
+          provider: "garmin",
+          job_type: "personal_pull",
+          status: "succeeded",
+          idempotency_key: `personal_pull:${userId}:${now.toISOString().slice(0, 13)}`,
+          payload_meta: {
+            dailies: pulled.dailies.length,
+            sleeps: pulled.sleeps.length,
+            activities: pulled.activities.length,
+            hrv: pulled.hrv.length,
+            imported,
+          },
+          completed_at: now.toISOString(),
+          attempt_count: 1,
+        }, { onConflict: "provider,idempotency_key" });
+      } catch (error) {
+        const code = error instanceof GarminHttpError
+          ? (error.status === 408 ? "sync_timeout" : `pull_http_${error.status}`)
+          : "sync_failed";
+        await saveConnection(supabase, userId, {
+          status: "error",
+          externalAthleteId: (await readCredentials(supabase, userId))?.garmin_user_id
+            ?? existingConnection?.external_athlete_id
+            ?? null,
+          connectedAt: existingConnection?.connected_at ?? null,
+          lastSyncAttemptAt: now.toISOString(),
+          lastError: code,
+          syncStatus: "failed",
+          mode: "personal",
+        });
+        return { ok: false, code };
       }
-      imported += await upsertGarminDailies(supabase, userId, pulled.dailies);
-      imported += await upsertGarminSleeps(supabase, userId, pulled.sleeps);
-      imported += await upsertGarminActivities(supabase, userId, pulled.activities);
-      imported += await upsertGarminHrv(supabase, userId, pulled.hrv);
-      imported += await upsertGarminUserMetrics(supabase, userId, pulled.userMetrics);
-      syncStatus = "idle";
-      details = `Personal API pull imported ${imported} record(s) from the last 14 days.`;
-      await supabase.from("wearable_sync_jobs").upsert({
-        user_id: userId,
-        provider: "garmin",
-        job_type: "personal_pull",
-        status: "succeeded",
-        idempotency_key: `personal_pull:${userId}:${now.toISOString().slice(0, 13)}`,
-        payload_meta: {
-          dailies: pulled.dailies.length,
-          sleeps: pulled.sleeps.length,
-          activities: pulled.activities.length,
-          hrv: pulled.hrv.length,
-          imported,
-        },
-        completed_at: now.toISOString(),
-        attempt_count: 1,
-      }, { onConflict: "provider,idempotency_key" });
-    } catch (error) {
-      const code = error instanceof GarminHttpError ? `pull_http_${error.status}` : "sync_failed";
-      await saveConnection(supabase, userId, {
-        status: "error",
-        externalAthleteId: (await readCredentials(supabase, userId))?.garmin_user_id ?? null,
-        connectedAt: null,
-        lastSyncAt: null,
-        lastSyncAttemptAt: now.toISOString(),
-        lastError: code,
-        syncStatus: "failed",
-        mode: "personal",
-      });
-      return { ok: false, code };
+    } else {
+      await enqueueBackfill(supabase, userId, resolved.accessToken, fetchImpl).catch(() => undefined);
     }
-  } else {
-    await enqueueBackfill(supabase, userId, resolved.accessToken, fetchImpl).catch(() => undefined);
+
+    const { data: connection } = await supabase
+      .from("wearable_connections")
+      .select("connected_at, external_athlete_id")
+      .eq("user_id", userId)
+      .eq("provider", "garmin")
+      .maybeSingle();
+
+    await saveConnection(supabase, userId, {
+      status: "connected",
+      externalAthleteId: connection?.external_athlete_id
+        ?? (await readCredentials(supabase, userId))?.garmin_user_id
+        ?? null,
+      connectedAt: connection?.connected_at ?? existingConnection?.connected_at ?? now.toISOString(),
+      lastSyncAt: now.toISOString(),
+      lastSyncAttemptAt: now.toISOString(),
+      syncStatus,
+      mode: resolved.mode,
+      lastError: null,
+    });
+
+    return {
+      ok: true,
+      code: "synced",
+      details,
+      imported: imported || undefined,
+    };
+  } catch (error) {
+    // Never leave the connection stuck on "syncing" — that freezes Sync Now in the UI.
+    const code = error instanceof GarminHttpError
+      ? (error.status === 408 ? "sync_timeout" : `pull_http_${error.status}`)
+      : "sync_failed";
+    await saveConnection(supabase, userId, {
+      status: "error",
+      externalAthleteId: (await readCredentials(supabase, userId))?.garmin_user_id
+        ?? existingConnection?.external_athlete_id
+        ?? null,
+      connectedAt: existingConnection?.connected_at ?? null,
+      lastSyncAttemptAt: now.toISOString(),
+      lastError: code,
+      syncStatus: "failed",
+      mode: resolved.mode,
+    }).catch(() => undefined);
+    return { ok: false, code };
   }
-
-  const { data: connection } = await supabase
-    .from("wearable_connections")
-    .select("connected_at, external_athlete_id")
-    .eq("user_id", userId)
-    .eq("provider", "garmin")
-    .maybeSingle();
-
-  await saveConnection(supabase, userId, {
-    status: "connected",
-    externalAthleteId: connection?.external_athlete_id
-      ?? (await readCredentials(supabase, userId))?.garmin_user_id
-      ?? null,
-    connectedAt: connection?.connected_at ?? now.toISOString(),
-    lastSyncAt: now.toISOString(),
-    lastSyncAttemptAt: now.toISOString(),
-    syncStatus,
-    mode: resolved.mode,
-    lastError: null,
-  });
-
-  return {
-    ok: true,
-    code: "synced",
-    details,
-    imported: imported || undefined,
-  };
 }
 
 export async function disconnectGarminAccount(

@@ -273,6 +273,7 @@ export function garminNotice(code: string | undefined): string | null {
     export_disabled: "Workout export to Garmin is disabled until Training API access is enabled.",
     live_unsupported: "True live streaming requires authorized Companion SDK access on a native app.",
     sync_failed: "Garmin Personal API sync failed. Try Sync Now again.",
+    sync_timeout: "Garmin sync timed out. Check your connection and try Sync Now again.",
     store: "Garmin authorized, but saving the connection failed. Check database permissions and try again.",
   };
   return messages[code] ?? null;
