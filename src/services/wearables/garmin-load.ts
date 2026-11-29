@@ -22,6 +22,15 @@ export interface GarminSnapshot {
   sleep: Record<string, unknown> | null;
   recentActivities: Array<Record<string, unknown>>;
   readinessAssessment: Record<string, unknown> | null;
+  /** Best-effort device name from recent activity metadata. */
+  deviceName: string | null;
+}
+
+function deviceNameFromMeta(meta: unknown): string | null {
+  if (!meta || typeof meta !== "object") return null;
+  const record = meta as Record<string, unknown>;
+  const name = record.deviceName ?? record.device_name ?? record.product;
+  return typeof name === "string" && name.trim() ? name.trim() : null;
 }
 
 const disconnected: GarminConnectionView = {
@@ -68,7 +77,7 @@ export async function loadGarminSnapshot(
       .maybeSingle(),
     supabase
       .from("wearable_external_activities")
-      .select("id, sport, title, started_at, duration_seconds, distance_m, avg_heart_rate, match_status, provider")
+      .select("id, sport, title, started_at, duration_seconds, distance_m, avg_heart_rate, match_status, provider, payload_meta, calories, training_stress_score")
       .eq("user_id", userId)
       .eq("provider", "garmin")
       .is("duplicate_of_id", null)
@@ -90,8 +99,14 @@ export async function loadGarminSnapshot(
       sleep: null,
       recentActivities: [],
       readinessAssessment: null,
+      deviceName: null,
     };
   }
+
+  const recentActivities = (activities ?? []) as Array<Record<string, unknown>>;
+  const deviceName = recentActivities
+    .map((row) => deviceNameFromMeta(row.payload_meta))
+    .find((name): name is string => Boolean(name)) ?? null;
 
   return {
     connection: {
@@ -108,7 +123,8 @@ export async function loadGarminSnapshot(
     },
     daily: daily as Record<string, unknown> | null,
     sleep: sleep as Record<string, unknown> | null,
-    recentActivities: (activities ?? []) as Array<Record<string, unknown>>,
+    recentActivities,
     readinessAssessment: readiness as Record<string, unknown> | null,
+    deviceName,
   };
 }

@@ -25,13 +25,20 @@ function refreshPages() {
   revalidatePath("/records");
 }
 
-export async function syncGarminAction() {
+function safeReturnTo(value: FormDataEntryValue | null, fallback = "/devices") {
+  if (typeof value !== "string") return fallback;
+  if (!value.startsWith("/") || value.startsWith("//")) return fallback;
+  return value;
+}
+
+export async function syncGarminAction(formData?: FormData) {
+  const returnTo = safeReturnTo(formData?.get("returnTo") ?? null, "/devices");
   const { supabase, user } = await requireUser();
   const config = garminServerConfig();
-  if (!config) redirect("/devices?garmin=missing-config");
+  if (!config) redirect(`${returnTo}?garmin=missing-config`);
   const result = await syncGarminAccount(supabase, user.id, config);
   refreshPages();
-  redirect(result.ok ? "/devices?garmin=synced" : `/devices?garmin=${result.code}`);
+  redirect(result.ok ? `${returnTo}?garmin=synced` : `${returnTo}?garmin=${result.code}`);
 }
 
 export async function disconnectGarminAction() {

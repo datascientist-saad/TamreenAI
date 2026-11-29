@@ -158,9 +158,29 @@ export function HomePreviewClient() {
             sleep_score: 84,
             duration_seconds: 7.1 * 3600,
           },
-          recentActivities: [],
+          recentActivities: [
+            {
+              id: "a1",
+              sport: "running",
+              title: "Morning run",
+              started_at: "2026-11-28T05:40:00Z",
+              duration_seconds: 2700,
+              payload_meta: { deviceName: "Forerunner 965" },
+            },
+          ],
           readinessAssessment: null,
+          deviceName: "Forerunner 965",
         }}
+        strava={{
+          connection: {
+            status: "connected",
+            lastSyncAt: "2026-11-28T18:00:00Z",
+            connectedAt: "2026-09-01T00:00:00Z",
+            athleteId: "123",
+            athleteName: "Saad",
+          },
+        }}
+        primaryGoal={{ slug: "improve_half", name: "Improve half marathon" }}
         hasPlan
       />
     </div>
