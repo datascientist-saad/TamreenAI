@@ -114,6 +114,10 @@ export function PlanEditor({
   async function relocate(id: string, date: string, confirm = false) {
     const current = itemsRef.current.find((workout) => workout.id === id);
     if (!current || current.scheduled_date === date || current.status === "completed") return;
+    if (current.is_event_session || current.intensity === "race") {
+      setError("Event days stay on the competition date. Mark the event completed instead of moving it.");
+      return;
+    }
     const previousDate = current.scheduled_date;
     const previousStatus = current.status;
     setError("");
@@ -311,7 +315,9 @@ export function PlanEditor({
                             {workout.is_event_session || workout.phase_hint === "event" ? (
                               <span className="chip inline-flex items-center gap-1 border border-maroon text-maroon">
                                 <Flag size={12} strokeWidth={1.75} aria-hidden />
-                                <span className={weekCompact ? "md:sr-only" : undefined}>Race</span>
+                                <span className={weekCompact ? "md:sr-only" : undefined}>
+                                  {workout.status === "completed" ? "Race · Done" : "Race"}
+                                </span>
                               </span>
                             ) : workout.sport === "recovery" || workout.sport === "mobility" || workout.phase_hint === "recovery" ? (
                               <span className="chip inline-flex items-center gap-1">

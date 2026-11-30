@@ -391,3 +391,46 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
   .kit-check-flash { transition: none; }
   .kit-check-mark { animation: none; }
 }
+
+/* Home dashboard — distinctive Today surface */
+.home-shell {
+  animation: home-enter 420ms ease both;
+}
+
+.home-hero {
+  background:
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--maroon) 14%, transparent), transparent 55%),
+    radial-gradient(90% 70% at 0% 100%, color-mix(in srgb, var(--gold) 16%, transparent), transparent 50%),
+    linear-gradient(165deg, color-mix(in srgb, var(--card) 92%, var(--maroon-soft)), var(--card));
+}
+
+.home-hero-glow {
+  pointer-events: none;
+  position: absolute;
+  inset: -20% auto auto -10%;
+  width: 55%;
+  height: 70%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--maroon) 18%, transparent), transparent 70%);
+  filter: blur(28px);
+  opacity: 0.7;
+}
+
+.home-metric-tile:active {
+  transform: scale(0.985);
+}
+
+@keyframes home-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-shell { animation: none; }
+  .home-metric-tile:active { transform: none; }
+}

@@ -1317,6 +1317,9 @@ export async function moveWorkout(id: string, date: string, confirm: boolean) {
   const { data: workout } = await supabase.from("workouts").select("*").eq("id", id).eq("user_id", user.id).single();
   if (!workout) throw new Error("Workout not found.");
   if (workout.status === "completed") throw new Error("Completed sessions stay on the day they were done.");
+  if (workout.is_event_session || workout.intensity === "race") {
+    throw new Error("Event days stay on the competition date. Mark the event completed instead of moving it.");
+  }
   const ctx = await contextFor(user.id, supabase);
   const { data: nearby } = await supabase
     .from("workouts")
@@ -1388,7 +1391,8 @@ export async function proposeOptimization() {
     .gte("scheduled_date", today)
     .lte("scheduled_date", end)
     .order("scheduled_date");
-  const source = rows ?? [];
+  // Event / race sessions are fixed to competition day and must not enter optimize.
+  const source = (rows ?? []).filter((row) => !row.is_event_session && row.intensity !== "race");
   if (!source.length) {
     return { ok: true as const, proposal: null, explanation: "There are no upcoming sessions to move.", changes: [], remaining: 0, violations: [], feasible: true };
   }
@@ -1444,7 +1448,9 @@ export async function acceptOptimizeProposal(proposalId: string) {
       .update({ scheduled_date: change.toDate, moved_from: change.fromDate, status: "moved" })
       .eq("id", change.id)
       .eq("user_id", user.id)
-      .neq("status", "completed");
+      .neq("status", "completed")
+      .eq("is_event_session", false)
+      .neq("intensity", "race");
     if (error) throw new Error(error.message);
   }
 
@@ -1550,6 +1556,16 @@ export async function askCoach(
     supabase.from("health_measurements").select("metric_slug, value, unit, source, measured_at").eq("user_id", user.id).is("deleted_at", null).order("measured_at", { ascending: false }).limit(6),
     supabase.from("athlete_preferences").select("nutrition_mode, dietary_pattern, scheduling_mode").eq("user_id", user.id).maybeSingle(),
   ]);
+
+  // Authorized wearable tools — aggregated only; never dump full history into the model.
+  const { runCoachTool } = await import("@/services/wearables/integrations/ai-coach-tools");
+  const [garminHealth, garminReadiness, garminActivities, garminLoad] = await Promise.all([
+    runCoachTool(supabase, user.id, { tool: "get_latest_health_metrics", userId: user.id }),
+    runCoachTool(supabase, user.id, { tool: "get_readiness_assessment", userId: user.id }),
+    runCoachTool(supabase, user.id, { tool: "get_recent_activities", userId: user.id }),
+    runCoachTool(supabase, user.id, { tool: "get_training_load", userId: user.id }),
+  ]);
+
   const answer = answerCoach({
     name: profile?.full_name ?? "Athlete",
     primaryGoal: ctx.primaryGoal,
@@ -1586,6 +1602,16 @@ export async function askCoach(
       detail: [context.kind, context.label, context.detail].filter(Boolean).join(" · "),
     }]
     : [];
+  const assessment = garminReadiness.ok && garminReadiness.data && typeof garminReadiness.data === "object"
+    ? (garminReadiness.data as { tamreenAssessment?: { score?: number | null; explanation?: string; confidence?: string } | null }).tamreenAssessment
+    : null;
+  const latestDaily = garminHealth.ok && garminHealth.data && typeof garminHealth.data === "object"
+    ? (garminHealth.data as { latestDaily?: Record<string, unknown> | null }).latestDaily
+    : null;
+  const activityCount = garminActivities.ok && Array.isArray((garminActivities.data as unknown[] | undefined))
+    ? (garminActivities.data as unknown[]).length
+    : 0;
+  const loadRows = garminLoad.ok && Array.isArray(garminLoad.data) ? garminLoad.data as Array<{ load_day?: string; acute_load?: number | null }> : [];
   const extraFactors = [
     ...contextFactor,
     nutrition
@@ -1598,6 +1624,28 @@ export async function askCoach(
       label: `Health · ${row.metric_slug}`,
       detail: `${row.value ?? "—"} ${row.unit} (${row.source})`,
     })),
+    assessment
+      ? {
+        label: "Tamreen Readiness Score",
+        detail: assessment.score == null
+          ? `Unavailable (${assessment.confidence ?? "insufficient"}). ${assessment.explanation ?? ""}`
+          : `${assessment.score}/100 · ${assessment.confidence ?? "unknown"} confidence. Not Garmin Training Readiness.`,
+      }
+      : { label: "Tamreen Readiness Score", detail: "No wearable-enhanced assessment stored yet." },
+    latestDaily
+      ? {
+        label: "Garmin daily summary",
+        detail: [
+          latestDaily.resting_heart_rate != null ? `RHR ${latestDaily.resting_heart_rate}` : null,
+          latestDaily.body_battery_highest != null ? `Body Battery ${latestDaily.body_battery_highest}` : null,
+          latestDaily.steps != null ? `Steps ${latestDaily.steps}` : null,
+        ].filter(Boolean).join(" · ") || "Connected but fields unavailable for the latest day.",
+      }
+      : { label: "Garmin daily summary", detail: "No Garmin daily summary imported." },
+    { label: "Recent Garmin activities", detail: `${activityCount} recent imported activities (tool-scoped).` },
+    loadRows[0]
+      ? { label: "Training load", detail: `Latest acute load ${loadRows[0].acute_load ?? "—"} on ${loadRows[0].load_day ?? "—"}.` }
+      : { label: "Training load", detail: "No dimensional training load computed yet." },
   ];
   const factors = [...answer.factors, ...extraFactors];
   const enriched = { ...answer, factors };
@@ -1897,12 +1945,14 @@ async function runEventAwareRecalculation(
     endsOn?: string | null;
     templateSlug?: string | null;
     createProposal?: boolean;
+    checkIn?: import("@/services/events/recovery").PostEventCheckIn | null;
+    resultInput?: import("@/services/events/results-analysis").EventResultInput | null;
   },
 ) {
   const { recalculateForEvent, adaptationsToProposedChanges, planningEventsFromRows } = await import("@/services/events/recalculate");
   const { data: athlete } = await supabase.from("athlete_profiles").select("timezone, experience_level").eq("user_id", userId).maybeSingle();
   const today = todayInTimeZone(athlete?.timezone || "Asia/Qatar");
-  const [{ data: eventRows }, { data: workouts }, { data: readiness }, { data: prefs }] = await Promise.all([
+  const [{ data: eventRows }, { data: workouts }, { data: subjectEventSessions }, { data: readiness }, { data: prefs }] = await Promise.all([
     supabase
       .from("events")
       .select("id, name, starts_on, ends_on, distance_m, swim_m, bike_m, run_m, goal_time_seconds, priority, status, discipline, event_type, course, template_slug")
@@ -1917,6 +1967,15 @@ async function runEventAwareRecalculation(
       .is("deleted_at", null)
       .neq("status", "completed")
       .limit(200),
+    // Keep completed / moved race sessions visible so recalculation never re-inserts them on later days.
+    supabase
+      .from("workouts")
+      .select("id, scheduled_date, sport, title, duration_min, intensity, importance, status, expected_load, is_event_session, event_id")
+      .eq("user_id", userId)
+      .eq("event_id", input.eventId)
+      .eq("is_event_session", true)
+      .is("deleted_at", null)
+      .limit(20),
     supabase
       .from("readiness_scores")
       .select("overall")
@@ -1932,13 +1991,20 @@ async function runEventAwareRecalculation(
   ]);
 
   const planning = planningEventsFromRows(eventRows ?? [], today);
-  // Include subject even if just cancelled (may be filtered out).
+  // Include subject even if just cancelled or completed (filtered out of active future events).
+  // Keep the real starts_on — never rewrite a past race onto "today" or it will float forward.
   let events = planning;
-  if (!events.some((row) => row.id === input.eventId) && input.trigger === "event_cancel") {
-    const cancelled = (eventRows ?? []).find((row) => row.id === input.eventId)
-      ?? (await supabase.from("events").select("id, name, starts_on, distance_m, swim_m, bike_m, run_m, goal_time_seconds, priority, status, discipline, event_type, course").eq("id", input.eventId).maybeSingle()).data;
-    if (cancelled) {
-      events = planningEventsFromRows([{ ...cancelled, status: "active" }], today);
+  if (!events.some((row) => row.id === input.eventId) && (input.trigger === "event_cancel" || input.trigger === "event_complete")) {
+    const subjectRaw = (eventRows ?? []).find((row) => row.id === input.eventId)
+      ?? (await supabase.from("events").select("id, name, starts_on, ends_on, distance_m, swim_m, bike_m, run_m, goal_time_seconds, priority, status, discipline, event_type, course, template_slug").eq("id", input.eventId).maybeSingle()).data;
+    if (subjectRaw) {
+      const subject = planningEventsFromRows(
+        [{ ...subjectRaw, status: "active" }],
+        subjectRaw.starts_on,
+      )[0];
+      if (subject) {
+        events = [...planning.filter((row) => row.id !== subject.id), subject];
+      }
     }
   }
   if (!events.some((row) => row.id === input.eventId)) {
@@ -1959,18 +2025,39 @@ async function runEventAwareRecalculation(
     subjectEventId: input.eventId,
     templateSlug: input.templateSlug ?? subjectRow?.template_slug ?? null,
     endsOn: input.endsOn ?? subjectRow?.ends_on ?? null,
-    upcomingWorkouts: (workouts ?? []).map((row) => ({
-      id: row.id,
-      date: row.scheduled_date,
-      sport: row.sport,
-      title: row.title,
-      durationMin: row.duration_min,
-      intensity: row.intensity,
-      importance: row.importance ?? "supporting",
-      status: row.status,
-      expectedLoad: row.expected_load == null ? undefined : Number(row.expected_load),
-      isEventSession: Boolean(row.is_event_session),
-    })),
+    checkIn: input.checkIn ?? null,
+    resultInput: input.resultInput ?? null,
+    upcomingWorkouts: (() => {
+      const byId = new Map<string, {
+        id: string;
+        date: string;
+        sport: string;
+        title: string;
+        durationMin: number;
+        intensity: string;
+        importance: string;
+        status: string;
+        expectedLoad?: number;
+        isEventSession: boolean;
+        eventId?: string;
+      }>();
+      for (const row of [...(workouts ?? []), ...(subjectEventSessions ?? [])]) {
+        byId.set(row.id, {
+          id: row.id,
+          date: row.scheduled_date,
+          sport: row.sport,
+          title: row.title,
+          durationMin: row.duration_min,
+          intensity: row.intensity,
+          importance: row.importance ?? "supporting",
+          status: row.status,
+          expectedLoad: row.expected_load == null ? undefined : Number(row.expected_load),
+          isEventSession: Boolean(row.is_event_session),
+          eventId: row.event_id ?? undefined,
+        });
+      }
+      return [...byId.values()];
+    })(),
   });
 
   // Persist dated phases (replace set for this event).
@@ -2020,11 +2107,15 @@ async function runEventAwareRecalculation(
     .eq("approval_status", "pending");
 
   // Date protection (event day / recovery day / unrelated pause) applies immediately.
+  // Post-event recovery inserts and softening also apply immediately on complete.
   // Broader volume/intensity taper changes still need athlete approval.
   const isImmediateProtection = (key: string, type: string) =>
     type === "event_day_replace"
+    || type === "add_recovery"
     || key.startsWith("recovery-day:")
-    || key.startsWith("taper-pause:");
+    || key.startsWith("post-recovery-")
+    || key.startsWith("taper-pause:")
+    || (input.trigger === "event_complete" && (type === "reduce_intensity" || type === "reduce_volume" || type === "replace"));
   const approvalAdaptations = result.adaptations.filter((row) => !isImmediateProtection(row.idempotencyKey, row.adaptationType));
   const immediateAdaptations = result.adaptations.filter((row) => isImmediateProtection(row.idempotencyKey, row.adaptationType));
 
@@ -2076,13 +2167,16 @@ async function runEventAwareRecalculation(
   void immediateAdaptations;
 
   // Apply date protection immediately: event day, day-before recovery, unrelated taper pauses.
+  // On complete: apply post-event recovery day + soften hard sessions in the recovery window.
   // Broader volume/intensity taper proposals still require approval.
-  if (input.trigger !== "event_cancel" && input.trigger !== "event_complete") {
+  if (input.trigger !== "event_cancel") {
     const immediateRemoveIds = result.adaptations
       .filter((row) =>
         (row.adaptationType === "event_day_replace" && row.originalWorkoutId && !row.proposed)
         || (row.adaptationType === "remove" && row.idempotencyKey.startsWith("taper-pause:") && row.originalWorkoutId)
-        || (row.adaptationType === "replace" && row.idempotencyKey.startsWith("recovery-day:") && row.originalWorkoutId))
+        || (row.adaptationType === "replace"
+          && (row.idempotencyKey.startsWith("recovery-day:") || row.idempotencyKey.startsWith("post-recovery-day:"))
+          && row.originalWorkoutId))
       .map((row) => row.originalWorkoutId!)
       .filter(Boolean);
     if (immediateRemoveIds.length) {
@@ -2090,7 +2184,9 @@ async function runEventAwareRecalculation(
         .from("workouts")
         .update({
           deleted_at: new Date().toISOString(),
-          why_text: "Paused for event protection — not a missed workout.",
+          why_text: input.trigger === "event_complete"
+            ? "Replaced with post-event recovery — not a missed workout."
+            : "Paused for event protection — not a missed workout.",
           updated_at: new Date().toISOString(),
         })
         .eq("user_id", userId)
@@ -2099,24 +2195,65 @@ async function runEventAwareRecalculation(
         .is("deleted_at", null);
     }
 
+    // Soften hard sessions that stay on the calendar (post-event adjust/soft only — not day replacements).
+    const softUpdates = input.trigger === "event_complete"
+      ? result.adaptations.filter((row) =>
+        row.proposed
+        && row.originalWorkoutId
+        && (row.idempotencyKey.startsWith("post-recovery-adjust:") || row.idempotencyKey.startsWith("post-recovery-soft:"))
+        && (row.adaptationType === "reduce_intensity" || row.adaptationType === "reduce_volume" || row.adaptationType === "replace"))
+      : [];
+    for (const row of softUpdates) {
+      const proposed = row.proposed!;
+      await supabase.from("workouts").update({
+        title: proposed.title,
+        sport: proposed.sport,
+        duration_min: proposed.durationMin,
+        intensity: proposed.intensity,
+        expected_load: sessionLoad(proposed.durationMin, proposed.intensity as Intensity, proposed.sport as Sport),
+        why_text: proposed.why ?? row.explanation,
+        updated_at: new Date().toISOString(),
+      }).eq("id", row.originalWorkoutId!).eq("user_id", userId).neq("status", "completed").is("deleted_at", null);
+    }
+
     // Insert event-day sessions and recovery-day placeholders (safe automatic constraints).
     const inserts = result.adaptations.filter((row) =>
       (row.adaptationType === "event_day_replace" && row.proposed?.isEventSession && row.proposed)
-      || (row.adaptationType === "replace" && row.idempotencyKey.startsWith("recovery-day:") && row.proposed));
+      || (row.adaptationType === "replace" && row.idempotencyKey.startsWith("recovery-day:") && row.proposed)
+      || (row.adaptationType === "add_recovery" && row.proposed)
+      || (row.adaptationType === "replace" && row.idempotencyKey.startsWith("post-recovery-day:") && row.proposed));
     for (const row of inserts) {
       const proposed = row.proposed!;
       const isEvent = Boolean(proposed.isEventSession);
+      const isPostRecovery = input.trigger === "event_complete" || row.idempotencyKey.startsWith("post-recovery-");
       let existingQuery = supabase
         .from("workouts")
         .select("id")
         .eq("user_id", userId)
         .eq("scheduled_date", proposed.date)
         .is("deleted_at", null);
-      existingQuery = isEvent
-        ? existingQuery.eq("is_event_session", true).eq("event_id", input.eventId)
-        : existingQuery.eq("sport", "recovery").eq("title", "Recovery day");
+      if (isEvent) {
+        existingQuery = existingQuery.eq("is_event_session", true).eq("event_id", input.eventId);
+      } else if (isPostRecovery) {
+        existingQuery = existingQuery.in("sport", ["recovery", "mobility"]);
+      } else {
+        existingQuery = existingQuery.eq("sport", "recovery").eq("title", "Recovery day");
+      }
       const { data: existingSession } = await existingQuery.maybeSingle();
-      if (existingSession) continue;
+      if (existingSession) {
+        if (!isEvent && isPostRecovery) {
+          await supabase.from("workouts").update({
+            title: proposed.title,
+            sport: proposed.sport,
+            duration_min: proposed.durationMin,
+            intensity: proposed.intensity,
+            expected_load: Math.round(proposed.durationMin * 0.2),
+            why_text: proposed.why ?? row.explanation,
+            updated_at: new Date().toISOString(),
+          }).eq("id", existingSession.id).eq("user_id", userId).neq("status", "completed");
+        }
+        continue;
+      }
       await supabase.from("workouts").insert({
         user_id: userId,
         scheduled_date: proposed.date,
@@ -2135,10 +2272,29 @@ async function runEventAwareRecalculation(
           isEventSession: isEvent,
           eventId: input.eventId,
           recoveryOnly: !isEvent,
+          postEventRecovery: isPostRecovery,
           supportsEventIds: [input.eventId],
         },
       });
     }
+  }
+
+  if (input.trigger === "event_complete") {
+    const subjectStartsOn = result.subject.startsOn;
+    // Pin any moved race session back to the competition date and mark it done so it
+    // cannot keep appearing as Start/Moved on later Today views.
+    await supabase
+      .from("workouts")
+      .update({
+        status: "completed",
+        scheduled_date: subjectStartsOn,
+        why_text: "Event completed — race session marked done.",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("user_id", userId)
+      .eq("event_id", input.eventId)
+      .eq("is_event_session", true)
+      .is("deleted_at", null);
   }
 
   if (input.trigger === "event_cancel") {
@@ -2812,6 +2968,50 @@ export async function completeEventCheckIn(input: {
     updated_at: new Date().toISOString(),
   }).eq("id", input.eventId).eq("owner_user_id", user.id);
 
+  // Drop completed event from further training focus: promote the next secondary
+  // (or practice) to primary. If nothing remains, plan generation falls back to
+  // the athlete's onboarding primary goal via pickAnchorEvent → null.
+  const { pickNextPrimaryAfterCompletion } = await import("@/services/events/priority-promotion");
+  const { todayInTimeZone } = await import("@/lib/utils");
+  const { data: athleteTz } = await supabase
+    .from("athlete_profiles")
+    .select("timezone")
+    .eq("user_id", user.id)
+    .maybeSingle();
+  const today = todayInTimeZone(athleteTz?.timezone || "Asia/Qatar");
+  const { data: remainingEvents } = await supabase
+    .from("events")
+    .select("id, name, starts_on, priority, status")
+    .eq("owner_user_id", user.id)
+    .is("deleted_at", null)
+    .neq("id", input.eventId)
+    .neq("status", "cancelled")
+    .neq("status", "completed")
+    .gte("starts_on", today)
+    .order("starts_on");
+  const nextPrimary = pickNextPrimaryAfterCompletion(
+    (remainingEvents ?? []).map((row) => ({
+      id: row.id,
+      name: row.name,
+      startsOn: row.starts_on,
+      priority: (row.priority as "primary" | "secondary" | "practice") || "secondary",
+      status: row.status,
+    })),
+    input.eventId,
+  );
+  if (nextPrimary && nextPrimary.priority !== "primary") {
+    await supabase
+      .from("events")
+      .update({ priority: "primary", updated_at: new Date().toISOString() })
+      .eq("id", nextPrimary.id)
+      .eq("owner_user_id", user.id);
+    await runEventAwareRecalculation(supabase, user.id, {
+      trigger: "priority_change",
+      eventId: nextPrimary.id,
+      createProposal: true,
+    });
+  }
+
   const recovery = subject
     ? buildPostEventRecovery(subject, event.ends_on || event.starts_on, {
       completed: input.completed,
@@ -2872,12 +3072,39 @@ export async function completeEventCheckIn(input: {
     }
   }
 
+  const checkInPayload = {
+    completed: input.completed,
+    completionStatus: input.completionStatus,
+    actualDistanceM: input.actualDistanceM,
+    finishTimeSeconds: input.finishTimeSeconds,
+    difficulty: input.perceivedExertion,
+    fatigueLevel: input.fatigueLevel,
+    muscleSoreness: input.muscleSoreness,
+    painOrInjury: input.painOrInjury,
+    sleepQuality: input.sleepQuality,
+    readyToResume: input.readyToResume,
+    concerningSymptoms: (input.concerningSymptoms ?? []).filter((s): s is "chest_pain" | "fainting" | "severe_pain" | "suspected_injury" | "shortness_of_breath_at_rest" =>
+      ["chest_pain", "fainting", "severe_pain", "suspected_injury", "shortness_of_breath_at_rest"].includes(s)),
+    comments: input.comments,
+  } as const;
+
   await runEventAwareRecalculation(supabase, user.id, {
     trigger: "event_complete",
     eventId: input.eventId,
     endsOn: event.ends_on || event.starts_on,
     templateSlug: event.template_slug,
     createProposal: false,
+    checkIn: checkInPayload,
+    resultInput: {
+      targetTimeSeconds: event.goal_time_seconds,
+      finishTimeSeconds: input.finishTimeSeconds,
+      actualDistanceM: input.actualDistanceM,
+      expectedDistanceM: event.distance_m == null ? null : Number(event.distance_m),
+      perceivedExertion: input.perceivedExertion,
+      avgHeartRate: input.avgHeartRate,
+      completionStatus: input.completionStatus,
+      conditions: input.conditions,
+    },
   });
 
   revalidatePath("/events");
@@ -2921,10 +3148,16 @@ function toPlanned(row: {
   importance?: string | null;
   recovery_hours?: number | null;
   why_text?: string | null;
+  status?: string | null;
+  is_event_session?: boolean | null;
+  event_id?: string | null;
+  structure?: Record<string, unknown> | null;
 }): PlannedSession {
   const sport = row.sport as Sport;
   const intensity = row.intensity as Intensity;
   const lower = row.title.toLowerCase().includes("lower") || row.title.toLowerCase().includes("long") || sport === "running";
+  const structure = (row.structure && typeof row.structure === "object" ? row.structure : {}) as Record<string, unknown>;
+  const isEventSession = Boolean(row.is_event_session || structure.isEventSession || intensity === "race");
   return {
     date: row.scheduled_date,
     sport,
@@ -2939,7 +3172,12 @@ function toPlanned(row: {
     lowerBody: lower,
     quality: ["tempo", "threshold", "vo2", "race"].includes(intensity),
     phase: "build",
-    structure: {},
+    structure: {
+      ...structure,
+      isEventSession,
+      eventId: row.event_id ?? structure.eventId ?? null,
+      status: row.status ?? null,
+    },
     zones: {},
     exercises: [],
   };

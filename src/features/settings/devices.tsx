@@ -11,9 +11,17 @@ export function DeviceList({ providers }: { providers: Array<{ id: string; name:
       {providers.map((provider) => (
         <li key={provider.id} className="flex items-center justify-between gap-3 rounded-xl bg-paper px-3 py-2">
           <span>{provider.name}</span>
-          {provider.id === "whoop" ? (
+          {provider.id === "garmin" ? (
+            <Link className="btn btn-ghost" href="/devices">
+              {provider.status === "connected" ? "Connected" : provider.status === "error" ? "Reconnect" : "Connect"}
+            </Link>
+          ) : provider.id === "whoop" ? (
             <Link className="btn btn-ghost" href={provider.status === "connected" ? "/more" : "/api/whoop/connect"}>
               {provider.status === "connected" ? "Connected" : provider.status === "error" ? "Reconnect" : "Connect"}
+            </Link>
+          ) : provider.id === "strava" ? (
+            <Link className="btn btn-ghost" href="/more">
+              Manage
             </Link>
           ) : (
             <button

@@ -2,12 +2,15 @@ import Link from "next/link";
 import { AvatarMark } from "@/components/avatar";
 import { PageFrame } from "@/components/page";
 import { GoogleLinkButton } from "@/features/settings/google-link";
+import { GarminConnectCard } from "@/features/garmin/connect-card";
 import { StravaConnect } from "@/features/settings/strava-connect";
 import { WhoopConnect } from "@/features/settings/whoop-connect";
 import { googlePhotoUrl, portraitChoice } from "@/lib/portrait";
 import { sportLabels, type SportSlug } from "@/lib/sports";
 import { submitFeedback, signOut } from "@/server/actions";
 import { requireUser } from "@/server/guard";
+import { garminConfiguredForOauth, garminConfiguredForPersonal, garminConfigStatus } from "@/services/wearables/garmin/config";
+import { loadGarminSnapshot } from "@/services/wearables/garmin-load";
 import { loadStravaSnapshot } from "@/services/wearables/strava-load";
 import { loadWhoopSnapshot } from "@/services/wearables/whoop-load";
 
@@ -44,16 +47,18 @@ const journeyGroups = [
     items: [
       ["/events", "Events", "Race countdown and prep"],
       ["/triathlon", "Triathlon", "Brick and race focus"],
-      ["/health", "Health", "Measurements and fitness metrics"],
-      ["/recovery", "Recovery", "Check-in and body metrics"],
+      ["/health", "Health metrics", "Charts and manual measurements"],
+      ["/recovery?tab=checkin", "Daily check-in", "Sleep, soreness, readiness"],
+      ["/recovery", "Recovery & body", "Readiness and fitness metrics"],
     ],
   },
 ] as const;
 
-export default async function MorePage({ searchParams }: { searchParams: Promise<{ whoop?: string; strava?: string }> }) {
+export default async function MorePage({ searchParams }: { searchParams: Promise<{ whoop?: string; strava?: string; garmin?: string }> }) {
   const query = await searchParams;
   const { supabase, user } = await requireUser();
-  const [{ data: roles }, { data: profile }, { data: athlete }, { data: sportRows }, { data: primaryGoalRow }, whoop, strava] = await Promise.all([
+  const garminStatus = garminConfigStatus();
+  const [{ data: roles }, { data: profile }, { data: athlete }, { data: sportRows }, { data: primaryGoalRow }, whoop, strava, garmin] = await Promise.all([
     supabase.from("user_roles").select("role").eq("user_id", user.id).is("revoked_at", null),
     supabase.from("profiles").select("full_name, avatar_path, updated_at").eq("id", user.id).maybeSingle(),
     supabase.from("athlete_profiles").select("preferred_days, minutes_per_day").eq("user_id", user.id).maybeSingle(),
@@ -61,6 +66,7 @@ export default async function MorePage({ searchParams }: { searchParams: Promise
     supabase.from("athlete_goals").select("is_primary, goals(slug)").eq("user_id", user.id).eq("is_primary", true).maybeSingle(),
     loadWhoopSnapshot(supabase, user.id, 1),
     loadStravaSnapshot(supabase, user.id),
+    loadGarminSnapshot(supabase, user.id, 3),
   ]);
   const roleList = (roles ?? []).map((row) => row.role as string);
   const desks = [
@@ -122,6 +128,16 @@ export default async function MorePage({ searchParams }: { searchParams: Promise
           <p className="text-sm text-muted">Wearables and account links stay together.</p>
         </div>
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="rounded-2xl bg-paper p-3">
+            <GarminConnectCard
+              configured={garminConfiguredForOauth()}
+              personalConfigured={garminConfiguredForPersonal()}
+              snapshot={garmin}
+              noticeCode={query.garmin}
+              missingConfig={garminStatus.missing}
+              compact
+            />
+          </div>
           <div className="rounded-2xl bg-paper p-3">
             <h3 className="text-sm font-bold">WHOOP</h3>
             <div className="mt-2">

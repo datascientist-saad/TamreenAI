@@ -74,7 +74,8 @@ export default async function PlanPage({
   const mapped = (workouts ?? []).map(toPlanWorkout);
   const completed = mapped.filter((workout) => workout.status === "completed").length;
   const totalMinutes = mapped.reduce((sum, workout) => sum + (workout.duration_min ?? 0), 0);
-  const upcomingEvents = (events ?? []).filter((event) => event.starts_on >= today);
+  const upcomingEvents = (events ?? []).filter((event) => event.starts_on >= today && event.status !== "completed");
+  const recentCompleted = (events ?? []).filter((event) => event.status === "completed").slice(-3).reverse();
   const primaryEvent = upcomingEvents.find((event) => (event.priority ?? "primary") === "primary") ?? upcomingEvents[0] ?? null;
   const planReturn = buildPlanHref({ week: currentWeek, day: day ?? null, tab: activeTab, view });
   const weekLabel = `${formatWeekDay(currentWeek)} – ${formatWeekDay(weekEnd)}`;
@@ -129,21 +130,31 @@ export default async function PlanPage({
             </p>
           ) : null}
           <ul className="grid gap-2">
-            {(events ?? []).map((event) => (
+            {(events ?? []).map((event) => {
+              const completed = event.status === "completed";
+              return (
               <li key={event.id} className="app-card grid gap-3 p-4">
                 <Link
                   className="flex flex-wrap items-baseline justify-between gap-2"
                   href={withReturnTo(`/events/${event.id}`, planReturn)}
                 >
                   <span className="min-w-0">
-                    <span className="eyebrow">{event.priority ?? "primary"} · {event.event_type}</span>
-                    <span className="mt-1 block font-bold break-words">{event.name}</span>
+                    <span className="eyebrow">
+                      {event.priority ?? "primary"} · {event.event_type}
+                      {completed ? " · completed" : ""}
+                    </span>
+                    <span className="mt-1 flex flex-wrap items-center gap-2">
+                      <span className="block font-bold break-words">{event.name}</span>
+                      {completed ? <span className="chip status-completed">Completed</span> : null}
+                    </span>
                   </span>
                   <span className="metric text-sm text-muted">
-                    {daysUntil(event.starts_on, today)}d · {event.starts_on}
+                    {completed
+                      ? `Finished · ${event.starts_on}`
+                      : `${daysUntil(event.starts_on, today)}d · ${event.starts_on}`}
                   </span>
                 </Link>
-                {event.starts_on >= today ? (
+                {event.starts_on >= today && !completed ? (
                   <Link
                     className="btn btn-soft btn-sm w-fit"
                     href={`/events/${event.id}/prep?from=${encodeURIComponent(planReturn)}`}
@@ -152,7 +163,8 @@ export default async function PlanPage({
                   </Link>
                 ) : null}
               </li>
-            ))}
+              );
+            })}
           </ul>
         </section>
       ) : (
@@ -176,10 +188,10 @@ export default async function PlanPage({
             <p className="metric text-sm font-semibold sm:ml-auto">{weekLabel}</p>
           </div>
 
-          {upcomingEvents.length ? (
+          {upcomingEvents.length || recentCompleted.length ? (
             <section className="app-card grid gap-2 p-4">
               <div className="flex items-center justify-between gap-2">
-                <p className="eyebrow">Upcoming events</p>
+                <p className="eyebrow">{upcomingEvents.length ? "Upcoming events" : "Recent events"}</p>
                 <Link className="text-sm font-bold text-maroon" href={buildPlanHref({ week: currentWeek, tab: "events" })}>Manage</Link>
               </div>
               <ul className="grid gap-2">
@@ -191,6 +203,17 @@ export default async function PlanPage({
                     >
                       <span className="font-semibold">{event.name}</span>
                       <span className="metric text-muted">{daysUntil(event.starts_on, today)}d · {event.priority ?? "primary"}</span>
+                    </Link>
+                  </li>
+                ))}
+                {recentCompleted.slice(0, upcomingEvents.length ? 1 : 3).map((event) => (
+                  <li key={event.id}>
+                    <Link
+                      className="flex flex-wrap items-baseline justify-between gap-2 text-sm hover:text-maroon"
+                      href={withReturnTo(`/events/${event.id}`, planReturn)}
+                    >
+                      <span className="font-semibold">{event.name}</span>
+                      <span className="metric text-muted">Completed · {event.starts_on}</span>
                     </Link>
                   </li>
                 ))}

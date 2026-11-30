@@ -29,8 +29,16 @@ If no AI key is set, plan generation and coaching use Tamreen’s deterministic 
 | `WHOOP_REDIRECT_URI` | Optional redirect override |
 | `STRAVA_CLIENT_ID` / `STRAVA_CLIENT_SECRET` / `STRAVA_TOKEN_SECRET` | Strava OAuth + token encryption |
 | `STRAVA_REDIRECT_URI` | Optional redirect override |
+| `GARMIN_CLIENT_ID` / `GARMIN_CLIENT_SECRET` | Garmin Connect Developer OAuth (PKCE) |
+| `WEARABLE_TOKEN_ENCRYPTION_KEY` or `GARMIN_TOKEN_SECRET` | Encrypt Garmin tokens (16+ chars) |
+| `GARMIN_REDIRECT_URI` | Optional; defaults to `{origin}/api/garmin/callback` |
+| `GARMIN_WEBHOOK_SECRET` | Shared secret for `/api/garmin/webhook` |
+| `GARMIN_INTEGRATION_ENABLED` | Must be `true` to enable OAuth connect |
+| `GARMIN_WORKOUT_EXPORT_ENABLED` | Training API workout publish |
+| `GARMIN_LIVE_STREAMING_ENABLED` | Companion SDK live streaming (native) |
+| `GARMIN_PERSONAL_MODE_ENABLED` / `GARMIN_PERSONAL_API_KEY` | Personal API (own account only) |
 
-Garmin, Apple Health, and other automatic wearable sync are **out of scope** for this MVP. Manual health entry covers those metrics.
+See `docs/GARMIN_INTEGRATION.md` for connection steps and approval blockers. Manual health entry remains fully supported without Garmin.
 
 ## Auth (hosted Supabase)
 

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { CheckCircle2, ChevronRight, Circle } from "lucide-react";
 import { SportIcon } from "@/components/ui/sport-icon";
+import { statusLabel } from "@/features/plan/model";
 import { cn, formatDuration, intensityLabel, sportLabel } from "@/lib/utils";
 
 export function WorkoutCard({
@@ -39,7 +40,7 @@ export function WorkoutCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className={`chip sport-${sport}`}>{sportLabel(sport)}</span>
-            {status ? <span className={cn("chip", statusClass)}>{status}</span> : null}
+            {status ? <span className={cn("chip", statusClass)}>{statusLabel(status)}</span> : null}
           </div>
           <h3 className={cn("mt-1.5 font-bold leading-snug", compact ? "text-base" : "text-lg")}>{title}</h3>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted">

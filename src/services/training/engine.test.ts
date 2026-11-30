@@ -490,6 +490,40 @@ test("balanceDoubledDays never invents more than the onboarding minute budget", 
   assert.ok((long?.durationMin ?? 0) >= (upper?.durationMin ?? 0));
 });
 
+test("optimizeWeek never moves event or race sessions", () => {
+  const sessions = [
+    session({
+      date: "2026-10-06",
+      title: "East West",
+      sport: "running",
+      intensity: "race",
+      importance: "key",
+      structure: { isEventSession: true, eventId: "ev1" },
+    }),
+    session({
+      date: "2026-10-07",
+      title: "Lower-body strength",
+      sport: "strength",
+      intensity: "tempo",
+      lowerBody: true,
+      importance: "key",
+    }),
+    session({
+      date: "2026-10-08",
+      title: "VO2 max intervals",
+      sport: "running",
+      intensity: "vo2",
+      quality: true,
+      lowerBody: true,
+      importance: "key",
+    }),
+  ];
+  const result = optimizeWeek(athlete, sessions);
+  assert.ok(!result.changes.some((change) => change.title === "East West"));
+  const race = result.sessions.find((item) => item.title === "East West");
+  assert.equal(race?.date, "2026-10-06");
+});
+
 test("BUG-02: optimizeWeek reports capacity violation when moves exceed minutesPerDay", () => {
   // Two sessions on the same day whose combined load exceeds the 75-min limit.
   const sessions = [

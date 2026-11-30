@@ -7,8 +7,10 @@ import { SportIcon } from "@/components/ui/sport-icon";
 import { StrengthLogger, type LoggerExercise } from "@/features/strength/logger";
 import { sanitizeReturnTo } from "@/lib/navigation";
 import { formatDuration, intensityLabel, sportLabel, todayInTimeZone } from "@/lib/utils";
+import { GarminExportButton } from "@/features/garmin/export-button";
 import { requireUser } from "@/server/guard";
 import { liveSlugForLibrary } from "@/services/live/catalog";
+import { garminServerConfig } from "@/services/wearables/garmin/config";
 
 export default async function TrainPage({
   params,
@@ -21,7 +23,8 @@ export default async function TrainPage({
   const { from } = await searchParams;
   const returnTo = sanitizeReturnTo(from);
   const { supabase, user } = await requireUser();
-  const [{ data: workout }, { data: settings }, { data: history }, { data: athlete }] = await Promise.all([
+  const garminConfig = garminServerConfig();
+  const [{ data: workout }, { data: settings }, { data: history }, { data: athlete }, { data: garminConnection }, { data: workoutExport }] = await Promise.all([
     supabase
       .from("workouts")
       .select("id, scheduled_date, sport, title, objective, duration_min, intensity, why_text, status, workout_exercises(exercise_id, sort_order, set_count, reps, why_text, notes, exercise_library(name, slug, live_supported))")
@@ -37,6 +40,8 @@ export default async function TrainPage({
       .order("started_at", { ascending: false })
       .limit(12),
     supabase.from("athlete_profiles").select("timezone").eq("user_id", user.id).maybeSingle(),
+    supabase.from("wearable_connections").select("status").eq("user_id", user.id).eq("provider", "garmin").maybeSingle(),
+    supabase.from("workout_exports").select("status").eq("user_id", user.id).eq("workout_id", workoutId).eq("provider", "garmin").maybeSingle(),
   ]);
   if (!workout) notFound();
   const today = todayInTimeZone(athlete?.timezone || "Asia/Qatar");
@@ -86,6 +91,12 @@ export default async function TrainPage({
           {workout.intensity ? ` · ${intensityLabel(workout.intensity)}` : ""}
         </span>
       </div>
+
+      <GarminExportButton
+        workoutId={workout.id}
+        status={workoutExport?.status}
+        enabled={Boolean(garminConfig?.workoutExportEnabled && garminConnection?.status === "connected")}
+      />
 
       {strength ? (
         <StrengthLogger

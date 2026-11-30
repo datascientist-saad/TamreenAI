@@ -77,6 +77,7 @@ export type ScheduledWorkoutRef = {
   lowerBody?: boolean;
   quality?: boolean;
   isEventSession?: boolean;
+  eventId?: string;
 };
 
 export type AdaptationProposal = {
@@ -193,16 +194,24 @@ export function eventDateSpan(event: AdaptationEvent): string[] {
  * Strip non-event planned workouts on event days and emit replace proposals.
  * Completed workouts are never modified.
  */
+function isSessionForEvent(workout: ScheduledWorkoutRef, event: AdaptationEvent): boolean {
+  if (workout.eventId && workout.eventId === event.id) return true;
+  return Boolean(workout.isEventSession && workout.title === event.name);
+}
+
 export function proposeEventDayReplacements(
   workouts: ScheduledWorkoutRef[],
   events: AdaptationEvent[],
 ): AdaptationProposal[] {
   const proposals: AdaptationProposal[] = [];
   for (const event of events) {
+    // Include completed race sessions so we never re-insert a finished event onto later days.
+    const existingForEvent = workouts.filter((w) => isSessionForEvent(w, event));
     for (const date of eventDateSpan(event)) {
       const onDay = workouts.filter((w) => w.date === date && w.status !== "completed");
       for (const workout of onDay) {
         if (workout.isEventSession && workout.id) continue;
+        if (isSessionForEvent(workout, event)) continue;
         proposals.push({
           adaptationType: "event_day_replace",
           originalWorkoutId: workout.id,
@@ -219,8 +228,10 @@ export function proposeEventDayReplacements(
           idempotencyKey: `event-day-replace:${event.id}:${workout.id}`,
         });
       }
-      // Ensure an event session is proposed when none exists
-      const hasEvent = onDay.some((w) => w.isEventSession);
+      // Do not create another event-day row when one already exists — including completed
+      // or moved copies that may no longer sit on the original event date.
+      const hasEvent = existingForEvent.length > 0
+        || workouts.some((w) => w.date === date && w.isEventSession);
       if (!hasEvent) {
         const session = buildEventDaySession(event, date);
         proposals.push({
@@ -599,4 +610,209 @@ export function scaleSessionsForTaper<T extends {
       why: `${session.why} Taper for ${event.name}: volume ×${scale.toFixed(2)}.`,
     };
   });
+}
+
+/**
+ * After an event finishes: insert post-event recovery day(s) and soften hard sessions
+ * inside the recovery window so the remaining schedule stays conservative.
+ */
+export function proposePostEventRecoveryAdaptations(
+  workouts: ScheduledWorkoutRef[],
+  event: AdaptationEvent,
+  recovery: {
+    startDate: string;
+    endDate: string;
+    seekCare: boolean;
+    restrictions: {
+      maxIntensity: "recovery" | "easy" | "moderate";
+      maxSessionMin: number;
+      avoidLowerBodyStrength: boolean;
+      avoidRunningQuality: boolean;
+      avoidCyclingQuality: boolean;
+      avoidSwimmingQuality: boolean;
+    };
+  },
+  preferredSports: string[] = [],
+): AdaptationProposal[] {
+  const proposals: AdaptationProposal[] = [];
+  const inWindow = (date: string) => date >= recovery.startDate && date <= recovery.endDate;
+  const occupied = new Set(workouts.filter((w) => inWindow(w.date)).map((w) => w.date));
+
+  // Always place a recovery day on the first day after the event.
+  const dayAfterHard = workouts.filter(
+    (w) => w.date === recovery.startDate && w.status !== "completed" && w.sport !== "recovery" && !w.isEventSession,
+  );
+  for (const workout of dayAfterHard) {
+    proposals.push({
+      adaptationType: "replace",
+      originalWorkoutId: workout.id,
+      original: {
+        date: workout.date,
+        title: workout.title,
+        sport: workout.sport,
+        durationMin: workout.durationMin,
+        intensity: workout.intensity,
+      },
+      proposed: {
+        date: workout.date,
+        title: "Recovery day",
+        sport: "recovery",
+        durationMin: Math.min(30, recovery.restrictions.maxSessionMin),
+        intensity: "recovery",
+        why: `Recovery day after ${event.name}.`,
+      },
+      explanation: `Day after ${event.name} is recovery-only. "${workout.title}" is replaced with easy recovery.`,
+      expectedImpact: "Protects return-to-training; completed race history stays unchanged.",
+      idempotencyKey: `post-recovery-day:${event.id}:${workout.id}`,
+    });
+  }
+
+  if (!dayAfterHard.length && !occupied.has(recovery.startDate)) {
+    proposals.push({
+      adaptationType: "add_recovery",
+      originalWorkoutId: null,
+      original: null,
+      proposed: {
+        date: recovery.startDate,
+        title: "Recovery day",
+        sport: "recovery",
+        durationMin: Math.min(30, recovery.restrictions.maxSessionMin),
+        intensity: "recovery",
+        why: `Recovery day after ${event.name}.`,
+      },
+      explanation: `Inserted recovery day after ${event.name} finished.`,
+      expectedImpact: "Marks the start of post-event recovery on the plan.",
+      idempotencyKey: `post-recovery-day-add:${event.id}:${recovery.startDate}`,
+    });
+  }
+
+  // Soften remaining hard sessions inside the recovery window.
+  for (const workout of workouts) {
+    if (!inWindow(workout.date) || workout.status === "completed" || workout.isEventSession) continue;
+    if (workout.date === recovery.startDate && dayAfterHard.some((w) => w.id === workout.id)) continue;
+    if (workout.sport === "recovery" || workout.sport === "mobility") {
+      if (workout.intensity !== "recovery" && isHard(workout)) {
+        proposals.push({
+          adaptationType: "reduce_intensity",
+          originalWorkoutId: workout.id,
+          original: {
+            date: workout.date,
+            title: workout.title,
+            sport: workout.sport,
+            durationMin: workout.durationMin,
+            intensity: workout.intensity,
+          },
+          proposed: {
+            date: workout.date,
+            title: "Gentle mobility",
+            sport: "mobility",
+            durationMin: Math.min(workout.durationMin, recovery.restrictions.maxSessionMin),
+            intensity: "recovery",
+            why: `Post-event recovery after ${event.name}.`,
+          },
+          explanation: `Keep mobility easy during recovery from ${event.name}.`,
+          expectedImpact: "Lowers stress while the body recovers.",
+          idempotencyKey: `post-recovery-soft:${event.id}:${workout.id}`,
+        });
+      }
+      continue;
+    }
+
+    const maxIntensity = recovery.restrictions.maxIntensity;
+    const shouldSoften =
+      isHard(workout)
+      || workout.intensity === "moderate" && maxIntensity !== "moderate"
+      || (recovery.restrictions.avoidRunningQuality && workout.sport === "running" && isHard(workout))
+      || (recovery.restrictions.avoidCyclingQuality && workout.sport === "cycling" && isHard(workout))
+      || (recovery.restrictions.avoidSwimmingQuality && workout.sport === "swimming" && isHard(workout))
+      || (recovery.restrictions.avoidLowerBodyStrength && workout.sport.includes("strength") && workout.intensity !== "recovery");
+
+    if (!shouldSoften && workout.durationMin <= recovery.restrictions.maxSessionMin) continue;
+
+    const nextIntensity = recovery.seekCare || maxIntensity === "recovery"
+      ? "recovery"
+      : maxIntensity === "easy"
+        ? "easy"
+        : isHard(workout)
+          ? "easy"
+          : workout.intensity;
+    const nextDuration = Math.min(
+      workout.durationMin,
+      recovery.restrictions.maxSessionMin,
+      Math.max(20, Math.round(workout.durationMin * (recovery.seekCare ? 0.5 : 0.7))),
+    );
+    const nextSport =
+      nextIntensity === "recovery" && (workout.sport.includes("strength") || isHard(workout))
+        ? "mobility"
+        : workout.sport;
+
+    if (nextDuration === workout.durationMin && nextIntensity === workout.intensity && nextSport === workout.sport) {
+      continue;
+    }
+
+    proposals.push({
+      adaptationType: nextIntensity !== workout.intensity ? "reduce_intensity" : "reduce_volume",
+      originalWorkoutId: workout.id,
+      original: {
+        date: workout.date,
+        title: workout.title,
+        sport: workout.sport,
+        durationMin: workout.durationMin,
+        intensity: workout.intensity,
+      },
+      proposed: {
+        date: workout.date,
+        title: nextIntensity === "recovery" || nextIntensity === "easy"
+          ? (nextSport === "mobility" ? "Gentle mobility" : `Easy ${nextSport}`)
+          : workout.title,
+        sport: nextSport,
+        durationMin: nextDuration,
+        intensity: nextIntensity,
+        why: `Post-event recovery window after ${event.name} (${recovery.startDate}–${recovery.endDate}).`,
+      },
+      explanation: `Optimize after ${event.name}: soften "${workout.title}" during recovery.`,
+      expectedImpact: "Keeps the remaining schedule recoverable before normal training resumes.",
+      idempotencyKey: `post-recovery-adjust:${event.id}:${workout.id}:${nextDuration}:${nextIntensity}`,
+    });
+  }
+
+  // Fill empty recovery-window days with light sessions when care is not required.
+  if (!recovery.seekCare) {
+    const sports = preferredSports.length ? preferredSports : event.sports ?? ["mobility"];
+    let cursor = recovery.startDate;
+    let added = 0;
+    while (cursor <= recovery.endDate && added < 3) {
+      if (!occupied.has(cursor) && !proposals.some((p) => p.proposed?.date === cursor)) {
+        const sportRaw = sports[added % sports.length] || "mobility";
+        const sport =
+          sportRaw === "running" && recovery.restrictions.avoidRunningQuality
+            ? "mobility"
+            : sportRaw === "strength" || sportRaw === "bodybuilding"
+              ? "mobility"
+              : sportRaw;
+        proposals.push({
+          adaptationType: "add_recovery",
+          originalWorkoutId: null,
+          original: null,
+          proposed: {
+            date: cursor,
+            title: sport === "mobility" ? "Recovery mobility" : `Easy ${sport}`,
+            sport,
+            durationMin: Math.min(40, recovery.restrictions.maxSessionMin),
+            intensity: "recovery",
+            why: `Post-event recovery session after ${event.name}.`,
+          },
+          explanation: `Light recovery session on ${cursor} after ${event.name}.`,
+          expectedImpact: "Maintains gentle movement without loading the race effort.",
+          idempotencyKey: `post-recovery-fill:${event.id}:${cursor}`,
+        });
+        added += 1;
+      }
+      const next = new Date(`${cursor}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      cursor = next.toISOString().slice(0, 10);
+    }
+  }
+
+  return proposals;
 }

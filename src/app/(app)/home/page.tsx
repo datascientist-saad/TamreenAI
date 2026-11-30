@@ -15,16 +15,16 @@ export default async function HomePage() {
   const target = recommendedWeeklyLoad({
     startDate: data.today,
     sports: [],
-    primaryGoal: "general_hybrid",
-    goals: [],
+    primaryGoal: data.primaryGoal?.slug || "general_hybrid",
+    goals: data.primaryGoal?.slug ? [data.primaryGoal.slug] : [],
     experience: data.experience,
     preferredDays: data.preferredDays,
     minutesPerDay: data.minutesPerDay,
     gymAccess: true,
     poolAccess: true,
     bikeAccess: true,
-    eventDate: null,
-    eventName: null,
+    eventDate: data.event?.starts_on ?? null,
+    eventName: data.event?.name ?? null,
     avoidExercises: [],
     currentInjuryAreas: [],
     redFlag: false,
@@ -69,6 +69,9 @@ export default async function HomePage() {
           ? { status: data.whoop.connection.status, metrics: data.whoop.metrics }
           : null
       }
+      garmin={data.garmin}
+      strava={data.strava}
+      primaryGoal={data.primaryGoal}
     />
   );
 }

@@ -7,6 +7,7 @@ import type { EventPriority } from "./catalog";
 import { evaluateEventCompatibility, type CompatibilityReport } from "./compatibility";
 import {
   proposeEventDayReplacements,
+  proposePostEventRecoveryAdaptations,
   proposeTaperAdaptations,
   type AdaptationProposal,
   type ScheduledWorkoutRef,
@@ -145,7 +146,15 @@ export function recalculateForEvent(ctx: RecalculationContext): RecalculationRes
     if (ctx.resultInput) {
       performance = analyzeEventResult(subject, ctx.resultInput);
     }
-    adaptations = [];
+    adaptations = proposePostEventRecoveryAdaptations(
+      ctx.upcomingWorkouts,
+      subject,
+      recovery,
+      subject.sports,
+    ).filter((row) => {
+      const date = row.proposed?.date ?? row.original?.date;
+      return !date || date >= ctx.today;
+    });
   } else {
     const withEnds = ctx.events.map((e) => ({
       ...e,

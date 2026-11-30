@@ -7,7 +7,8 @@ import { cn } from "@/lib/utils";
 const tabs = [
   { id: "overview", label: "Overview", href: "/recovery?tab=overview" },
   { id: "checkin", label: "Check-in", href: "/recovery?tab=checkin" },
-  { id: "metrics", label: "Health", href: "/recovery?tab=metrics" },
+  { id: "metrics", label: "Fitness", href: "/recovery?tab=metrics" },
+  { id: "health", label: "Health", href: "/health" },
   { id: "history", label: "Recovery", href: "/recovery?tab=history" },
   { id: "nutrition", label: "Nutrition", href: "/nutrition" },
 ] as const;
@@ -25,7 +26,7 @@ export function RecoverySectionTabs() {
       aria-label="Body sections"
     >
       {tabs.map((item) => {
-        const active = item.id === "nutrition" ? false : tab === item.id;
+        const active = item.id === "nutrition" || item.id === "health" ? false : tab === item.id;
         return (
           <Link
             key={item.id}

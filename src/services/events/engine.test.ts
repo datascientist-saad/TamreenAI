@@ -229,6 +229,44 @@ describe("event-day replacement", () => {
     );
     assert.ok(!proposals.some((p) => p.originalWorkoutId === "done"));
   });
+
+  it("does not re-insert an event session after the race was completed", () => {
+    const proposals = proposeEventDayReplacements(
+      [{
+        id: "race",
+        date: "2027-03-14",
+        sport: "running",
+        title: "Doha Half",
+        durationMin: 100,
+        intensity: "race",
+        importance: "key",
+        status: "completed",
+        isEventSession: true,
+        eventId: "e1",
+      }],
+      [half],
+    );
+    assert.ok(!proposals.some((p) => p.proposed?.isEventSession));
+  });
+
+  it("does not re-insert when the race session was moved off event day", () => {
+    const proposals = proposeEventDayReplacements(
+      [{
+        id: "race",
+        date: "2027-03-16",
+        sport: "running",
+        title: "Doha Half",
+        durationMin: 100,
+        intensity: "race",
+        importance: "key",
+        status: "moved",
+        isEventSession: true,
+        eventId: "e1",
+      }],
+      [half],
+    );
+    assert.ok(!proposals.some((p) => p.proposed?.isEventSession));
+  });
 });
 
 describe("taper adaptations", () => {
@@ -329,6 +367,48 @@ describe("recalculation pipeline", () => {
     assert.ok(result.nutrition);
     const changes = adaptationsToProposedChanges(result.adaptations);
     assert.equal(changes.length, result.adaptations.length);
+  });
+
+  it("on complete inserts recovery day and softens hard sessions after the event", () => {
+    const result = recalculateForEvent({
+      today: "2027-03-14",
+      trigger: "event_complete",
+      athlete: { experienceLevel: "intermediate", readinessOverall: 60 },
+      events: [half],
+      subjectEventId: "e1",
+      templateSlug: "running_half",
+      endsOn: "2027-03-14",
+      checkIn: {
+        completed: true,
+        completionStatus: "finished",
+        finishTimeSeconds: 5750,
+        difficulty: 8,
+        fatigueLevel: 4,
+        muscleSoreness: 3,
+        painOrInjury: false,
+        sleepQuality: 3,
+        readyToResume: true,
+      },
+      upcomingWorkouts: [
+        { id: "race", date: "2027-03-14", sport: "running", title: "Race", durationMin: 100, intensity: "race", importance: "key", status: "planned", isEventSession: true },
+        { id: "w-hard", date: "2027-03-15", sport: "running", title: "Intervals", durationMin: 70, intensity: "vo2", importance: "key", status: "planned", quality: true },
+        { id: "w-later", date: "2027-03-18", sport: "running", title: "Tempo", durationMin: 60, intensity: "tempo", importance: "key", status: "planned", quality: true },
+      ],
+    });
+    assert.ok(result.recovery);
+    assert.ok(result.recovery!.recoveryDays >= 1);
+    assert.ok(result.adaptations.some((row) => row.idempotencyKey.startsWith("post-recovery-")));
+    assert.ok(
+      result.adaptations.some((row) =>
+        row.proposed?.date === "2027-03-15"
+        && (row.adaptationType === "replace" || row.adaptationType === "add_recovery")
+        && (row.proposed?.sport === "recovery" || row.proposed?.intensity === "recovery")),
+    );
+    assert.ok(
+      result.adaptations.some((row) =>
+        row.originalWorkoutId === "w-later"
+        && (row.adaptationType === "reduce_intensity" || row.adaptationType === "reduce_volume")),
+    );
   });
 
   it("Scenario B: secondary races do not force High Conflict with a distant A event", () => {

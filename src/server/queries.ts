@@ -1,6 +1,8 @@
 import { blankOnboardingDraft, type OnboardingDraft } from "@/lib/onboarding-draft";
 import { goalOptions, sportSlugs, type SportSlug } from "@/lib/sports";
 import { daysUntil, hourInTimeZone, shiftIsoDate, todayInTimeZone } from "@/lib/utils";
+import { loadGarminSnapshot } from "@/services/wearables/garmin-load";
+import { loadStravaSnapshot } from "@/services/wearables/strava-load";
 import { loadWhoopSnapshot } from "@/services/wearables/whoop-load";
 import { requireUser } from "./guard";
 
@@ -47,6 +49,9 @@ export async function loadHome() {
     loads,
     recommendation,
     whoop,
+    garmin,
+    strava,
+    primaryGoalRow,
   ] = await Promise.all([
     shell.supabase
       .from("workouts")
@@ -83,6 +88,7 @@ export async function loadHome() {
       .is("deleted_at", null)
       .gte("starts_on", today)
       .neq("status", "cancelled")
+      .neq("status", "completed")
       .order("starts_on")
       .limit(6),
     shell.supabase
@@ -114,6 +120,14 @@ export async function loadHome() {
       .limit(1)
       .maybeSingle(),
     loadWhoopSnapshot(shell.supabase, shell.user.id, 1),
+    loadGarminSnapshot(shell.supabase, shell.user.id, 5),
+    loadStravaSnapshot(shell.supabase, shell.user.id),
+    shell.supabase
+      .from("athlete_goals")
+      .select("is_primary, goals(slug, name)")
+      .eq("user_id", shell.user.id)
+      .eq("is_primary", true)
+      .maybeSingle(),
   ]);
   const latestScores = new Map<string, NonNullable<typeof scores.data>[number]>();
   for (const score of scores.data ?? []) {
@@ -150,6 +164,57 @@ export async function loadHome() {
   ]);
   const phaseByEvent = new Map((phases ?? []).map((row) => [row.event_id, row.phase]));
   const prepByEvent = new Map((prepRows ?? []).map((row) => [row.event_id, row]));
+
+  let todayWorkoutRows = todayWorkouts.data ?? [];
+  let weekWorkoutRows = weekWorkouts.data ?? [];
+
+  // Heal race sessions that floated onto later days after the event finished.
+  if (activeRecovery?.event_id) {
+    const { data: completedEvent } = await shell.supabase
+      .from("events")
+      .select("id, starts_on, status")
+      .eq("id", activeRecovery.event_id)
+      .eq("owner_user_id", shell.user.id)
+      .maybeSingle();
+    if (completedEvent) {
+      const { data: healed } = await shell.supabase
+        .from("workouts")
+        .update({
+          status: "completed",
+          scheduled_date: completedEvent.starts_on,
+          why_text: "Event completed — race session marked done.",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("user_id", shell.user.id)
+        .eq("event_id", completedEvent.id)
+        .eq("is_event_session", true)
+        .neq("status", "completed")
+        .is("deleted_at", null)
+        .select("id");
+      if ((healed ?? []).length) {
+        const [healedToday, healedWeek] = await Promise.all([
+          shell.supabase
+            .from("workouts")
+            .select("id, sport, title, duration_min, intensity, objective, why_text, status, importance, expected_load, data_origin, workout_exercises(exercise_library(slug, live_supported))")
+            .eq("user_id", shell.user.id)
+            .eq("scheduled_date", today)
+            .is("deleted_at", null)
+            .order("importance"),
+          shell.supabase
+            .from("workouts")
+            .select("id, scheduled_date, sport, title, duration_min, status")
+            .eq("user_id", shell.user.id)
+            .gte("scheduled_date", today)
+            .lte("scheduled_date", weekEnd)
+            .is("deleted_at", null)
+            .order("scheduled_date"),
+        ]);
+        todayWorkoutRows = healedToday.data ?? [];
+        weekWorkoutRows = healedWeek.data ?? [];
+      }
+    }
+  }
+
   const { buildRacePrepSnapshot, prepWindowOpen } = await import("@/services/events/race-prep");
   const { localDateFromStart, pickDominantEvent } = await import("@/services/events/policy");
   const mappedEvents = (events.data ?? []).map((row) => {
@@ -224,23 +289,41 @@ export async function loadHome() {
     }
     : null;
 
+  const goalRelation = primaryGoalRow.data?.goals;
+  const goalRow = Array.isArray(goalRelation) ? goalRelation[0] : goalRelation;
+  const primaryGoal = goalRow && typeof goalRow === "object"
+    ? {
+      slug: typeof (goalRow as { slug?: string }).slug === "string" ? (goalRow as { slug: string }).slug : "general_hybrid",
+      name: typeof (goalRow as { name?: string }).name === "string"
+        ? (goalRow as { name: string }).name
+        : "General hybrid",
+    }
+    : { slug: "general_hybrid", name: "General hybrid" };
+
+  const primaryEvent = mappedEvents.find((row) => row.priority === "primary")
+    ?? mappedEvents[0]
+    ?? null;
+
   return {
     ...shell,
     today,
     hour: hourInTimeZone(shell.timeZone),
-    todayWorkouts: todayWorkouts.data ?? [],
-    weekWorkouts: weekWorkouts.data ?? [],
+    todayWorkouts: todayWorkoutRows,
+    weekWorkouts: weekWorkoutRows,
     weekEnd,
     readiness: readiness.data,
     scores: [...latestScores.values()],
     events: mappedEvents,
-    event: mappedEvents[0] ?? null,
+    event: primaryEvent,
     racePrepEvent,
     insight: insight.data,
     conflicts: conflicts.data ?? [],
     loads: loads.data ?? [],
     plan: recommendation.data,
     whoop,
+    garmin,
+    strava,
+    primaryGoal,
     recovery: recoveryEvent,
   };
 }
