@@ -194,16 +194,24 @@ export function eventDateSpan(event: AdaptationEvent): string[] {
  * Strip non-event planned workouts on event days and emit replace proposals.
  * Completed workouts are never modified.
  */
+function isSessionForEvent(workout: ScheduledWorkoutRef, event: AdaptationEvent): boolean {
+  if (workout.eventId && workout.eventId === event.id) return true;
+  return Boolean(workout.isEventSession && workout.title === event.name);
+}
+
 export function proposeEventDayReplacements(
   workouts: ScheduledWorkoutRef[],
   events: AdaptationEvent[],
 ): AdaptationProposal[] {
   const proposals: AdaptationProposal[] = [];
   for (const event of events) {
+    // Include completed race sessions so we never re-insert a finished event onto later days.
+    const existingForEvent = workouts.filter((w) => isSessionForEvent(w, event));
     for (const date of eventDateSpan(event)) {
       const onDay = workouts.filter((w) => w.date === date && w.status !== "completed");
       for (const workout of onDay) {
         if (workout.isEventSession && workout.id) continue;
+        if (isSessionForEvent(workout, event)) continue;
         proposals.push({
           adaptationType: "event_day_replace",
           originalWorkoutId: workout.id,
@@ -220,8 +228,10 @@ export function proposeEventDayReplacements(
           idempotencyKey: `event-day-replace:${event.id}:${workout.id}`,
         });
       }
-      // Ensure an event session is proposed when none exists
-      const hasEvent = onDay.some((w) => w.isEventSession);
+      // Do not create another event-day row when one already exists — including completed
+      // or moved copies that may no longer sit on the original event date.
+      const hasEvent = existingForEvent.length > 0
+        || workouts.some((w) => w.date === date && w.isEventSession);
       if (!hasEvent) {
         const session = buildEventDaySession(event, date);
         proposals.push({

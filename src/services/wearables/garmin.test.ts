@@ -93,6 +93,26 @@ test("Personal API token exchange accepts raw JWT body", async () => {
   assert.ok((jwtExpiresInSeconds(jwt) ?? 0) > 3_000);
 });
 
+test("Personal API GET times out instead of hanging Sync Now", async () => {
+  const { personalAuthorizedGet, GARMIN_PERSONAL_FETCH_TIMEOUT_MS } = await import("./garmin/personal");
+  assert.ok(GARMIN_PERSONAL_FETCH_TIMEOUT_MS >= 5_000);
+  await assert.rejects(
+    () => personalAuthorizedGet("/slow", "token", async (_url, init) => new Promise((resolve, reject) => {
+      const signal = init?.signal;
+      if (!signal) {
+        resolve(new Response("{}", { status: 200 }));
+        return;
+      }
+      signal.addEventListener("abort", () => {
+        const error = new Error("Aborted");
+        error.name = "AbortError";
+        reject(error);
+      });
+    }), { timeoutMs: 20 }),
+    (error: unknown) => error instanceof Error && /timed out/i.test(error.message),
+  );
+});
+
 test("Personal API flatteners map nested Connect payloads", () => {
   const daily = normalizeGarminDaily(flattenPersonalDaily({
     calendarDate: "2026-11-26",

@@ -108,14 +108,27 @@ export async function loadGarminSnapshot(
     .map((row) => deviceNameFromMeta(row.payload_meta))
     .find((name): name is string => Boolean(name)) ?? null;
 
+  let syncStatus = connection.sync_status ?? "idle";
+  // A hung Sync Now can leave sync_status = syncing forever; treat stale attempts as failed.
+  if (syncStatus === "syncing" && connection.last_sync_attempt_at) {
+    const started = Date.parse(connection.last_sync_attempt_at);
+    if (Number.isFinite(started) && Date.now() - started > 90_000) {
+      syncStatus = "failed";
+      void supabase.from("wearable_connections").update({
+        sync_status: "failed",
+        last_error: connection.last_error || "sync_timeout",
+      }).eq("user_id", userId).eq("provider", "garmin");
+    }
+  }
+
   return {
     connection: {
       status: (connection.status as GarminConnectionView["status"]) ?? "disconnected",
-      syncStatus: connection.sync_status ?? "idle",
+      syncStatus,
       mode: connection.mode ?? "oauth",
       lastSyncAt: connection.last_sync_at,
       lastSyncAttemptAt: connection.last_sync_attempt_at,
-      lastError: connection.last_error,
+      lastError: syncStatus === "failed" && !connection.last_error ? "sync_timeout" : connection.last_error,
       externalAthleteId: connection.external_athlete_id,
       grantedScopes: Array.isArray(connection.granted_scopes) ? connection.granted_scopes as string[] : [],
       capabilities: (connection.capabilities as ProviderCapabilities) ?? GARMIN_DEFAULT_CAPABILITIES,

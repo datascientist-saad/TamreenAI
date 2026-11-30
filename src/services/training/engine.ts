@@ -1600,6 +1600,11 @@ function dailyTotals(sessions: PlannedSession[]): Map<string, number> {
   return totals;
 }
 
+function isFixedEventSession(session: PlannedSession): boolean {
+  const structure = session.structure as { isEventSession?: boolean; eventId?: string };
+  return Boolean(structure.isEventSession || structure.eventId || session.intensity === "race");
+}
+
 export function optimizeWeek(ctx: AthleteContext, sessions: PlannedSession[], horizonDays = 14): OptimizeResult {
   if (!sessions.length) {
     return { sessions, changes: [], explanation: "There are no sessions to move.", violations: [], feasible: true };
@@ -1610,7 +1615,20 @@ export function optimizeWeek(ctx: AthleteContext, sessions: PlannedSession[], ho
     .filter((session) => (session as PlannedSession & { status?: string }).status === "completed")
     .map((session) => ({ kind: "completed_session" as const, detail: `${session.title} on ${session.date} is completed and will not be moved.` }));
 
-  const mutableSessions = sessions.filter((session) => (session as PlannedSession & { status?: string }).status !== "completed");
+  // Event / race days stay on their competition date — never float to later days.
+  const eventViolations: OptimizeViolation[] = sessions
+    .filter((session) => isFixedEventSession(session) && (session as PlannedSession & { status?: string }).status !== "completed")
+    .map((session) => ({
+      kind: "completed_session" as const,
+      detail: `${session.title} on ${session.date} is an event day and will not be moved.`,
+    }));
+
+  const mutableSessions = sessions.filter((session) => {
+    const status = (session as PlannedSession & { status?: string }).status;
+    if (status === "completed") return false;
+    if (isFixedEventSession(session)) return false;
+    return true;
+  });
 
   // Enforce horizon: only move sessions within [today, today + horizonDays].
   const horizonEnd = addDays(ctx.startDate, horizonDays);
@@ -1622,7 +1640,7 @@ export function optimizeWeek(ctx: AthleteContext, sessions: PlannedSession[], ho
   const outOfScope = mutableSessions.filter((session) => session.date > horizonEnd || session.date < ctx.startDate);
 
   if (!inScope.length) {
-    const allViolations = [...completedViolations, ...futureCompressionViolations];
+    const allViolations = [...completedViolations, ...eventViolations, ...futureCompressionViolations];
     return { sessions, changes: [], explanation: "There are no sessions within the scheduling window.", violations: allViolations, feasible: false };
   }
 
@@ -1689,6 +1707,11 @@ export function optimizeWeek(ctx: AthleteContext, sessions: PlannedSession[], ho
     }
   }
 
+  const fixedSessions = sessions.filter((session) => {
+    const status = (session as PlannedSession & { status?: string }).status;
+    return status === "completed" || isFixedEventSession(session);
+  });
+
   const merged = [
     ...inScope.map((session) => {
       if (violatingDays.has(session.date)) return session;
@@ -1696,10 +1719,10 @@ export function optimizeWeek(ctx: AthleteContext, sessions: PlannedSession[], ho
       return change ? { ...session, date: change.toDate, phase } : session;
     }),
     ...outOfScope,
-    ...sessions.filter((s) => (s as PlannedSession & { status?: string }).status === "completed"),
+    ...fixedSessions,
   ];
 
-  const allViolations = [...completedViolations, ...futureCompressionViolations, ...capacityViolations];
+  const allViolations = [...completedViolations, ...eventViolations, ...futureCompressionViolations, ...capacityViolations];
   const feasible = capacityViolations.length === 0;
 
   return {
