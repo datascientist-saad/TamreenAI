@@ -436,6 +436,8 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
   position: relative;
   isolation: isolate;
   min-height: 100dvh;
+  max-width: 100%;
+  overflow-x: hidden;
   color: #fff;
   background:
     radial-gradient(110% 70% at 50% -18%, rgba(255, 226, 186, 0.38), transparent 55%),
@@ -513,6 +515,7 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
 .landing-header {
   border-bottom: none;
   background: transparent;
+  max-width: 100%;
 }
 
 .landing-hero {
@@ -541,12 +544,13 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
 }
 
 .landing-title {
-  font-size: clamp(2.75rem, 9vw, 5.5rem);
+  font-size: clamp(2.35rem, 11vw, 5.5rem);
   font-weight: 800;
   letter-spacing: -0.04em;
   line-height: 0.95;
   color: #fff;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.08);
+  padding-inline: 0.15rem;
 }
 
 .landing-btn-primary {

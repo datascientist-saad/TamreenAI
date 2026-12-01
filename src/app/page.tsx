@@ -38,42 +38,42 @@ export default function LandingPage() {
       <LandingHeader />
 
       <main id="main">
-        <section className="landing-hero relative flex min-h-[min(100dvh-4.25rem,44rem)] flex-col justify-center overflow-hidden px-4 pb-12 pt-8 text-center sm:min-h-[min(100dvh-4.5rem,52rem)] sm:px-6 sm:pb-16 sm:pt-10">
+        <section className="landing-hero relative flex min-h-[min(100dvh-4.25rem,44rem)] flex-col justify-center px-4 pb-12 pt-6 text-center sm:min-h-[min(100dvh-4.5rem,52rem)] sm:px-6 sm:pb-16 sm:pt-10">
           <div className="landing-hero-sheen pointer-events-none absolute inset-0" aria-hidden />
 
           <div className="landing-rise relative mx-auto" style={{ animationDelay: "40ms" }}>
             <div className="landing-mark mx-auto overflow-hidden rounded-[1.75rem] ring-1 ring-white/30">
-              <Mark size={112} />
+              <Mark size={96} />
             </div>
           </div>
 
-          <p className="landing-rise landing-kicker relative mt-7" style={{ animationDelay: "120ms" }}>
+          <p className="landing-rise landing-kicker relative mt-6 sm:mt-7" style={{ animationDelay: "120ms" }}>
             Plan · Train · Adapt
           </p>
 
           <h1
-            className="landing-rise landing-title relative mx-auto mt-4 max-w-5xl text-balance"
+            className="landing-rise landing-title relative mx-auto mt-3 max-w-5xl text-balance sm:mt-4"
             style={{ animationDelay: "180ms" }}
           >
             TAMREEN AI
           </h1>
 
           <p
-            className="landing-rise relative mx-auto mt-5 max-w-2xl text-balance text-lg font-medium text-white/95 sm:text-2xl sm:leading-snug"
+            className="landing-rise relative mx-auto mt-4 max-w-2xl text-balance text-base font-medium text-white/95 sm:mt-5 sm:text-2xl sm:leading-snug"
             style={{ animationDelay: "240ms" }}
           >
             One athlete. Multiple sports. One intelligent training system.
           </p>
 
           <p
-            className="landing-rise relative mx-auto mt-4 max-w-xl text-sm leading-relaxed text-white/78 sm:text-base"
+            className="landing-rise relative mx-auto mt-3 max-w-xl text-sm leading-relaxed text-white/78 sm:mt-4 sm:text-base"
             style={{ animationDelay: "300ms" }}
           >
             Strength, running, cycling, and swimming in one adaptive system that understands how every workout affects the next.
           </p>
 
           <div
-            className="landing-rise relative mx-auto mt-8 flex w-full max-w-sm flex-col gap-3 sm:mt-9 sm:max-w-none sm:flex-row sm:justify-center"
+            className="landing-rise relative mx-auto mt-7 flex w-full max-w-sm flex-col gap-3 sm:mt-9 sm:max-w-none sm:flex-row sm:justify-center"
             style={{ animationDelay: "360ms" }}
           >
             <Link className="btn btn-gold landing-btn-primary px-7" href="/signup">Start training</Link>

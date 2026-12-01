@@ -14,11 +14,14 @@ export function Mark({ size = 36 }: { size?: number }) {
   );
 }
 
-export function Wordmark({ className }: { className?: string }) {
+export function Wordmark({ className, labelClassName }: { className?: string; labelClassName?: string }) {
   return (
-    <span className={cn("inline-flex items-center gap-2 font-bold tracking-tight sm:gap-3", className)}>
+    <span
+      className={cn("inline-flex items-center gap-2 font-bold tracking-tight sm:gap-3", className)}
+      aria-label="Tamreen AI"
+    >
       <Mark />
-      <span>TAMREEN AI</span>
+      <span className={labelClassName} aria-hidden="true">TAMREEN AI</span>
     </span>
   );
 }
