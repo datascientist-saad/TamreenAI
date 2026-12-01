@@ -151,7 +151,9 @@ export function HomePreviewClient() {
           daily: {
             resting_heart_rate: 49,
             body_battery_highest: 78,
+            stress_avg: 32,
             steps: 4200,
+            active_calories: 610,
           },
           sleep: {
             overnight_hrv_ms: 58,
