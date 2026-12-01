@@ -232,7 +232,7 @@ export function HomeDashboard({
   const stravaConnected = strava?.connection.status === "connected" || strava?.connection.status === "error";
 
   return (
-    <main className="home-shell mx-auto grid w-full min-w-0 max-w-5xl gap-3 px-4 py-4 *:min-w-0 sm:gap-4 sm:py-5">
+    <main className="home-shell mx-auto grid w-full min-w-0 max-w-5xl gap-3 px-4 py-4 *:min-w-0 sm:gap-4 sm:py-5 md:max-w-6xl md:px-6 lg:px-8">
       <section className="home-hero relative rounded-[var(--radius-lg)] border border-line p-4 sm:p-5">
         <div className="home-hero-glow pointer-events-none overflow-hidden rounded-[var(--radius-lg)]" aria-hidden />
         <header className="relative z-20 flex items-start justify-between gap-3">

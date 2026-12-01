@@ -40,7 +40,7 @@ export default async function RecordsPage({
   const copy = titles[data.view] ?? titles.overview;
 
   return (
-    <PageFrame eyebrow="Records" title={copy.title} lede={copy.lede}>
+    <PageFrame eyebrow="Records" title={copy.title} lede={copy.lede} width="wide">
       <RecordsBoard data={data} />
     </PageFrame>
   );
