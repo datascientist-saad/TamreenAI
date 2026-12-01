@@ -287,15 +287,15 @@ export function HomeDashboard({
         </div>
 
         {bodySignals.length ? (
-          <div className="relative z-[1] mt-3 flex flex-wrap gap-2">
+          <div className="relative z-[1] mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
             {bodySignals.map((signal) => (
               <Link
                 key={signal.label}
                 href={signal.href}
-                className="inline-flex min-h-9 max-w-full items-center rounded-[var(--radius-sm)] bg-elevated/80 px-2.5 py-1.5 text-xs transition-colors hover:bg-elevated"
+                className="min-h-9 min-w-0 rounded-[var(--radius-sm)] bg-elevated/80 px-2 py-1.5 text-xs transition-colors hover:bg-elevated"
               >
-                <span className="font-semibold uppercase tracking-wide text-muted">{signal.label}</span>
-                <span className="metric ml-1.5 font-bold text-ink">
+                <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-muted">{signal.label}</span>
+                <span className="metric mt-0.5 block font-bold leading-tight text-ink">
                   {signal.value}
                   {signal.unit ? <span className="ml-0.5 text-[10px] font-medium text-muted">{signal.unit}</span> : null}
                 </span>
@@ -597,6 +597,13 @@ export function HomeDashboard({
   );
 }
 
+function formatSignalNumber(value: number, compact = false) {
+  if (compact && Math.abs(value) >= 10_000) {
+    return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+  }
+  return Math.round(value).toLocaleString("en");
+}
+
 function buildBodySignals(
   garmin: GarminSnapshot | null,
   whoop: { metrics: WhoopMetricView[] } | null,
@@ -622,21 +629,49 @@ function buildBodySignals(
     signals.push({ label: "Sleep", value: String(Math.round(Number(sleep.sleep_score))), href: "/health/metrics/sleep_score" });
   } else if (whoopMetric?.sleepPerformancePercentage != null) {
     signals.push({ label: "Sleep", value: String(Math.round(Number(whoopMetric.sleepPerformancePercentage))), href: "/recovery" });
+  } else if (sleep?.duration_seconds != null) {
+    signals.push({
+      label: "Sleep",
+      value: String(Math.round((Number(sleep.duration_seconds) / 3600) * 10) / 10),
+      unit: "h",
+      href: "/health/metrics/sleep_duration",
+    });
   }
 
   if (daily?.body_battery_highest != null) {
     signals.push({ label: "Battery", value: String(Math.round(Number(daily.body_battery_highest))), href: "/health/metrics/body_battery" });
   }
 
+  if (daily?.stress_avg != null) {
+    signals.push({ label: "Stress", value: String(Math.round(Number(daily.stress_avg))), href: "/health/metrics/stress_avg" });
+  }
+
   if (daily?.steps != null) {
-    signals.push({ label: "Steps", value: String(daily.steps), href: "/health/metrics/daily_steps" });
+    signals.push({ label: "Steps", value: formatSignalNumber(Number(daily.steps), true), href: "/health/metrics/daily_steps" });
+  }
+
+  if (daily?.active_calories != null) {
+    signals.push({
+      label: "Cal",
+      value: formatSignalNumber(Number(daily.active_calories), true),
+      unit: "kcal",
+      href: "/health/metrics/active_calories",
+    });
+  } else if (whoopMetric?.kilojoule != null) {
+    signals.push({
+      label: "Cal",
+      value: formatSignalNumber(Number(whoopMetric.kilojoule) / 4.184, true),
+      unit: "kcal",
+      href: "/recovery",
+    });
   }
 
   if (whoopMetric?.strain != null) {
     signals.push({ label: "Strain", value: String(Math.round(Number(whoopMetric.strain) * 10) / 10), href: "/recovery" });
   }
 
-  return signals.slice(0, 5);
+  // Keep the strip glanceable: two rows of three on mobile, one row on wider screens.
+  return signals.slice(0, 6);
 }
 
 function ConnectionChip({
