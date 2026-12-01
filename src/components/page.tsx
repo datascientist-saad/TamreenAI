@@ -20,9 +20,9 @@ export function pageContainerClass({
   className?: string;
 } = {}) {
   return cn(
-    "mx-auto grid w-full min-w-0 gap-4 px-4 *:min-w-0 md:gap-5 md:px-6 lg:px-8",
+    "mx-auto grid w-full min-w-0 gap-4 overflow-x-clip px-3 *:min-w-0 sm:px-4 md:gap-5 md:px-6 lg:px-8",
     widthClass[width],
-    compact ? "py-4 sm:py-5" : "py-5 sm:py-6",
+    compact ? "py-3.5 sm:py-5" : "py-4 sm:py-6",
     className,
   );
 }
