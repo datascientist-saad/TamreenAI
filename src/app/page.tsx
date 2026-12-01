@@ -2,24 +2,29 @@ import Link from "next/link";
 import { Mark, Wordmark } from "@/components/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
 
-const sections = [
+const pillars = [
   ["Problem", "Four plans do not know about each other. A heavy squat day quietly ruins tomorrow's intervals, and a long run quietly ruins the squat. Most apps never say that out loud."],
   ["How Tamreen works", "Goal, plan, train, measure, analyze, recover, adapt. Every screen answers what to do, why, how you performed, or what should change."],
   ["Hybrid training", "Strength, running, cycling, and swimming share one fatigue budget. Tamreen places sessions so they support the event instead of colliding."],
-  ["Live training", "The camera runs an on-device pose model. Scores appear only when the body stays visible. They are 2D camera estimates, not a lab measurement. Placeholders stay labeled as placeholders."],
+] as const;
+
+const details = [
+  ["Live training", "The camera runs an on-device pose model. Scores appear only when the body stays visible. They are 2D camera estimates, not a lab measurement."],
   ["AI coach", "Ask why a session changed. Tamreen shows the factors and waits for you to accept a major change."],
   ["Performance", "Scores appear only when the inputs exist, and each one says how it was calculated."],
   ["Events", "Train for more than one race at once. Primary, secondary, and practice events share one integrated schedule."],
   ["For gyms", "Cameras stay tied to QR, assignment, or a signed-in device. Tamreen does not use facial recognition."],
   ["For coaches", "A coach sees an athlete only after that athlete accepts the link."],
-];
+] as const;
 
 export default function LandingPage() {
   return (
     <div className="landing-shell min-w-0">
+      <div className="landing-mesh" aria-hidden />
       <div className="landing-orb landing-orb-a" aria-hidden />
       <div className="landing-orb landing-orb-b" aria-hidden />
       <div className="landing-orb landing-orb-c" aria-hidden />
+      <div className="landing-grain" aria-hidden />
 
       <a
         href="#main"
@@ -29,101 +34,119 @@ export default function LandingPage() {
       </a>
 
       <header className="landing-header sticky top-0 z-40 safe-top">
-        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
-          <div className="flex min-w-0 items-center justify-between gap-3">
-            <Wordmark className="shrink-0 text-sm text-white sm:text-base" />
-            <div className="shrink-0 sm:hidden">
-              <ThemeToggle onDark compact />
-            </div>
-          </div>
-          <nav className="flex min-w-0 items-center gap-2" aria-label="Account">
-            <div className="hidden sm:block">
-              <ThemeToggle onDark compact />
-            </div>
-            <Link className="btn btn-on-dark flex-1 sm:flex-none" href="/login">Sign in</Link>
-            <Link className="btn btn-gold flex-1 sm:flex-none" href="/signup">Start training</Link>
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-3.5">
+          <Wordmark className="shrink-0 text-sm tracking-[0.04em] text-white sm:text-base" />
+          <nav className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2" aria-label="Account">
+            <ThemeToggle onDark compact />
+            <Link className="btn btn-on-dark hidden md:inline-flex" href="/login">Sign in</Link>
+            <Link className="btn btn-gold btn-sm sm:min-h-11 sm:px-4 sm:text-[0.9375rem]" href="/signup">Start training</Link>
           </nav>
         </div>
       </header>
 
       <main id="main">
-        <section className="landing-hero relative overflow-hidden px-4 pb-16 pt-8 text-center sm:px-6 sm:pb-24 sm:pt-14">
+        <section className="landing-hero relative flex min-h-[min(100dvh-4.25rem,44rem)] flex-col justify-center overflow-hidden px-4 pb-12 pt-8 text-center sm:min-h-[min(100dvh-4.5rem,52rem)] sm:px-6 sm:pb-16 sm:pt-10">
           <div className="landing-hero-sheen pointer-events-none absolute inset-0" aria-hidden />
 
-          <div className="landing-rise relative mx-auto w-fit" style={{ animationDelay: "40ms" }}>
-            <div className="landing-mark overflow-hidden rounded-3xl shadow-[0_20px_60px_rgba(0,0,0,0.35)] ring-1 ring-white/25">
+          <div className="landing-rise relative mx-auto" style={{ animationDelay: "40ms" }}>
+            <div className="landing-mark mx-auto overflow-hidden rounded-[1.75rem] ring-1 ring-white/30">
               <Mark size={112} />
             </div>
           </div>
 
-          <p className="landing-rise eyebrow relative mt-6 !text-gold" style={{ animationDelay: "120ms" }}>
+          <p className="landing-rise landing-kicker relative mt-7" style={{ animationDelay: "120ms" }}>
             Plan · Train · Adapt
           </p>
+
           <h1
-            className="landing-rise relative mx-auto mt-4 max-w-4xl text-balance text-4xl font-extrabold tracking-tight text-white sm:text-5xl md:text-7xl"
+            className="landing-rise landing-title relative mx-auto mt-4 max-w-5xl text-balance"
             style={{ animationDelay: "180ms" }}
           >
             TAMREEN AI
           </h1>
+
           <p
-            className="landing-rise relative mx-auto mt-4 max-w-2xl text-balance text-lg font-semibold text-white sm:text-2xl"
+            className="landing-rise relative mx-auto mt-5 max-w-2xl text-balance text-lg font-medium text-white/95 sm:text-2xl sm:leading-snug"
             style={{ animationDelay: "240ms" }}
           >
             One athlete. Multiple sports. One intelligent training system.
           </p>
+
           <p
-            className="landing-rise relative mx-auto mt-4 max-w-2xl text-sm text-white/80 sm:text-base"
+            className="landing-rise relative mx-auto mt-4 max-w-xl text-sm leading-relaxed text-white/78 sm:text-base"
             style={{ animationDelay: "300ms" }}
           >
-            Tamreen combines strength, running, cycling and swimming into one adaptive training system that understands how every workout affects your performance.
+            Strength, running, cycling, and swimming in one adaptive system that understands how every workout affects the next.
           </p>
 
           <div
-            className="landing-rise relative mx-auto mt-8 flex w-full max-w-sm flex-col gap-3 sm:max-w-none sm:flex-row sm:flex-wrap sm:justify-center"
+            className="landing-rise relative mx-auto mt-8 flex w-full max-w-sm flex-col gap-3 sm:mt-9 sm:max-w-none sm:flex-row sm:justify-center"
             style={{ animationDelay: "360ms" }}
           >
-            <Link className="btn btn-gold" href="/signup">Start training</Link>
-            <a className="btn btn-on-dark" href="#how">See how it works</a>
+            <Link className="btn btn-gold landing-btn-primary px-7" href="/signup">Start training</Link>
+            <a className="btn btn-on-dark px-7" href="#how">See how it works</a>
           </div>
+        </section>
 
-          <div
-            className="landing-rise landing-metrics relative mx-auto mt-10 grid max-w-3xl gap-4 p-4 text-left sm:mt-12 sm:p-6 md:grid-cols-3"
-            style={{ animationDelay: "420ms" }}
-          >
+        <section className="landing-proof relative z-[1] mx-auto max-w-5xl px-4 pb-4 sm:px-6 sm:pb-6" aria-label="Highlights">
+          <div className="landing-proof-row">
             <Metric value="70.3" label="One event, every sport" />
             <Metric value="1" label="Performance model" />
             <Metric value="Why" label="Every change is explained" />
           </div>
         </section>
 
-        <section id="how" className="relative mx-auto grid max-w-6xl scroll-mt-28 gap-3 px-4 py-10 sm:scroll-mt-24 sm:gap-4 sm:px-6 sm:py-16 md:grid-cols-3">
-          {sections.map(([title, body], index) => (
-            <article
-              key={title}
-              className="landing-panel landing-rise min-w-0 p-4 sm:p-6"
-              style={{ animationDelay: `${480 + index * 40}ms` }}
-            >
-              <h2 className="text-xl font-bold text-white">{title}</h2>
-              <p className="mt-2 text-sm leading-6 text-white/75">{body}</p>
-            </article>
-          ))}
+        <section id="how" className="relative z-[1] mx-auto max-w-5xl scroll-mt-28 px-4 py-14 sm:scroll-mt-24 sm:px-6 sm:py-20">
+          <div className="mx-auto max-w-2xl text-center">
+            <p className="landing-kicker">Built for hybrid athletes</p>
+            <h2 className="mt-3 text-balance text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+              One plan that knows the whole week
+            </h2>
+          </div>
+
+          <div className="mt-12 grid gap-8 md:grid-cols-3 md:gap-10">
+            {pillars.map(([title, body], index) => (
+              <article key={title} className="landing-pillar">
+                <span className="landing-pillar-index metric" aria-hidden>{String(index + 1).padStart(2, "0")}</span>
+                <h3 className="mt-4 text-xl font-bold text-white">{title}</h3>
+                <p className="mt-3 text-sm leading-7 text-white/78">{body}</p>
+              </article>
+            ))}
+          </div>
         </section>
 
-        <section className="relative mx-auto max-w-3xl px-4 pb-10 sm:px-6 sm:pb-16">
-          <p className="eyebrow !text-gold/90">Illustrative examples, not customer quotes</p>
-          <blockquote className="landing-panel mt-4 p-4 text-base text-white/90 sm:p-6 sm:text-lg">
+        <section className="relative z-[1] mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
+          <div className="landing-detail-grid">
+            {details.map(([title, body]) => (
+              <article key={title} className="landing-detail">
+                <h3 className="text-base font-bold text-white">{title}</h3>
+                <p className="mt-2 text-sm leading-6 text-white/76">{body}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section className="relative z-[1] mx-auto max-w-3xl px-4 py-12 text-center sm:px-6 sm:py-16">
+          <p className="landing-kicker">Illustrative examples, not customer quotes</p>
+          <blockquote className="landing-quote mt-5 text-lg font-medium leading-relaxed text-white/92 sm:text-xl sm:leading-relaxed">
             “These lines show the kind of explanation Tamreen is built to give. They are product examples, not testimonials from customers.”
           </blockquote>
         </section>
 
-        <section className="landing-cta relative px-4 py-14 text-center sm:px-6 sm:py-20">
-          <h2 className="text-balance text-3xl font-extrabold text-white sm:text-4xl">Train the whole athlete.</h2>
-          <Link className="btn btn-gold mt-6" href="/signup">Start training</Link>
+        <section className="landing-cta relative z-[1] px-4 py-16 text-center sm:px-6 sm:py-24">
+          <p className="landing-kicker">Ready when you are</p>
+          <h2 className="mt-3 text-balance text-3xl font-extrabold tracking-tight text-white sm:text-5xl">
+            Train the whole athlete.
+          </h2>
+          <Link className="btn btn-gold landing-btn-primary mt-8 px-8" href="/signup">Start training</Link>
         </section>
       </main>
 
-      <footer className="landing-footer relative px-4 py-8 text-center text-sm sm:px-6">
+      <footer className="landing-footer relative z-[1] px-4 py-10 text-center text-sm sm:px-6">
         <p>© {new Date().getFullYear()} Tamreen AI. Hybrid athlete training.</p>
+        <Link className="mt-3 inline-block text-white/55 underline-offset-4 hover:text-white/80 hover:underline sm:hidden" href="/login">
+          Sign in
+        </Link>
       </footer>
     </div>
   );
@@ -131,9 +154,9 @@ export default function LandingPage() {
 
 function Metric({ value, label }: { value: string; label: string }) {
   return (
-    <div>
-      <div className="metric text-3xl font-bold text-white">{value}</div>
-      <div className="text-sm text-white/75">{label}</div>
+    <div className="landing-metric">
+      <div className="metric text-2xl font-bold tracking-tight text-white sm:text-3xl">{value}</div>
+      <div className="mt-1 text-xs text-white/65 sm:text-sm">{label}</div>
     </div>
   );
 }
