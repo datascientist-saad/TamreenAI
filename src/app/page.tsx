@@ -108,12 +108,22 @@ export default function LandingPage() {
           </div>
         </section>
 
-        <section className="relative z-[1] mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-10">
-          <div className="landing-detail-grid">
-            {details.map(([title, body]) => (
+        <section className="relative z-[1] mx-auto max-w-5xl px-4 py-12 sm:px-6 sm:py-16">
+          <div className="mx-auto max-w-2xl text-center">
+            <p className="landing-kicker">Inside the system</p>
+            <h2 className="mt-3 text-balance text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+              Built to explain every decision
+            </h2>
+          </div>
+
+          <div className="landing-detail-grid mt-10 sm:mt-12">
+            {details.map(([title, body], index) => (
               <article key={title} className="landing-detail">
-                <h3 className="text-base font-bold text-white">{title}</h3>
-                <p className="mt-2 text-sm leading-6 text-white/76">{body}</p>
+                <span className="landing-detail-index metric" aria-hidden>
+                  {String(index + 1).padStart(2, "0")}
+                </span>
+                <h3 className="landing-detail-title">{title}</h3>
+                <p className="landing-detail-body">{body}</p>
               </article>
             ))}
           </div>
