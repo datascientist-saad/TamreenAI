@@ -96,7 +96,7 @@ export function AppShell({
   }
 
   return (
-    <div className="min-h-screen md:grid md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)]">
+    <div className="min-h-screen overflow-x-clip md:grid md:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)]">
       <aside className="sticky top-0 hidden h-screen flex-col gap-4 border-r border-line bg-card p-4 md:flex">
         <Link href="/home" aria-label="Tamreen Today" className="btn btn-ghost justify-start border-transparent px-2">
           <Wordmark />
@@ -119,8 +119,8 @@ export function AppShell({
         </div>
       </aside>
 
-      <div className="relative z-0 min-w-0 safe-bottom">
-        <header className="sticky top-0 z-50 flex items-center justify-between gap-2 border-b border-line bg-card/95 px-3 py-2 backdrop-blur safe-top md:hidden pointer-events-auto">
+      <div className="relative z-0 min-w-0 overflow-x-clip safe-bottom">
+        <header className="sticky top-0 z-50 flex items-center justify-between gap-2 border-b border-line bg-card/95 px-2.5 py-2 backdrop-blur safe-top pointer-events-auto sm:px-3 md:hidden">
           <Link
             href="/home"
             aria-label="Tamreen Today"
@@ -128,17 +128,17 @@ export function AppShell({
           >
             <Mark />
           </Link>
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-1">
             <Link
               href="/recovery?tab=checkin"
-              className="btn btn-ghost btn-sm min-h-11"
+              className="btn btn-ghost btn-sm min-h-11 px-2.5"
               aria-label="Daily check-in"
             >
               Check-in
             </Link>
             <Link
               href="/notifications"
-              className="btn btn-ghost btn-sm min-h-11 min-w-11"
+              className="btn btn-ghost btn-sm min-h-11 min-w-11 px-2"
               aria-label="Notifications"
             >
               Alerts
@@ -156,7 +156,7 @@ export function AppShell({
       </div>
 
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card/95 px-1 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur md:hidden pointer-events-auto"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card/95 px-1 pb-[env(safe-area-inset-bottom,0px)] backdrop-blur pointer-events-auto md:hidden"
         aria-label="Primary"
       >
         <ul className="grid grid-cols-5">

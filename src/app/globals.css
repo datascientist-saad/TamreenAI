@@ -74,10 +74,15 @@
 
 * { box-sizing: border-box; }
 
-html { scroll-behavior: smooth; }
+html {
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
 
 body {
   margin: 0;
+  max-width: 100%;
+  overflow-x: clip;
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-outfit), "Segoe UI", sans-serif;
@@ -112,6 +117,14 @@ button, a, input, select, textarea { font: inherit; }
   .safe-bottom { padding-bottom: 0; }
 }
 .safe-top { padding-top: env(safe-area-inset-top, 0px); }
+
+/* Bottom sheets sit above the mobile tab bar; desktop uses a centered dialog. */
+.safe-bottom-sheet {
+  margin-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 640px) {
+  .safe-bottom-sheet { margin-bottom: 0; }
+}
 
 .app-card {
   background: var(--card);
@@ -256,49 +269,52 @@ textarea { min-height: 112px; resize: vertical; }
 
 label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  min-height: 44px;
-  min-width: 44px;
-  padding: 0.65rem 1rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  font-weight: 650;
-  font-size: 0.9375rem;
-  cursor: pointer;
-  text-decoration: none;
-  transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease, opacity 120ms ease, color 120ms ease;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
+/* Component layer so Tailwind display utilities (hidden, md:inline-flex) can override .btn. */
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0.65rem 1rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    font-weight: 650;
+    font-size: 0.9375rem;
+    cursor: pointer;
+    text-decoration: none;
+    transition: transform 120ms ease, background-color 120ms ease, border-color 120ms ease, opacity 120ms ease, color 120ms ease;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
 
-.btn:hover:not(:disabled) { filter: brightness(0.97); }
-.btn:active:not(:disabled) { transform: scale(0.98); }
-.btn:focus-visible {
-  outline: 2px solid var(--maroon);
-  outline-offset: 2px;
-}
-.btn[aria-busy="true"] { cursor: progress; }
+  .btn:hover:not(:disabled) { filter: brightness(0.97); }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
+  .btn:focus-visible {
+    outline: 2px solid var(--maroon);
+    outline-offset: 2px;
+  }
+  .btn[aria-busy="true"] { cursor: progress; }
 
-.btn-primary { background: var(--maroon-deep); color: white; }
-.btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--maroon-deep) 88%, black); filter: none; }
-.dark .btn-primary { background: var(--maroon-deep); color: #fff; }
-.dark .btn-soft { color: #f7ecef; }
-.btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
-.btn-ghost:hover:not(:disabled) { background: color-mix(in srgb, var(--line) 55%, transparent); filter: none; }
-.btn-soft { background: var(--maroon-soft); color: var(--maroon); border-color: transparent; }
-.btn-soft:hover:not(:disabled) { background: color-mix(in srgb, var(--maroon) 18%, transparent); filter: none; }
-.btn-gold { background: var(--gold); color: #3d0e1f; }
-.btn-gold:hover:not(:disabled) { filter: brightness(0.96); }
-.btn-on-dark { background: transparent; color: white; border-color: rgba(255, 255, 255, 0.35); }
-.btn-on-dark:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); filter: none; }
-.btn-success { background: var(--success); color: white; }
-.btn-danger { background: transparent; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
-.btn-sm { min-height: 36px; padding: 0.4rem 0.75rem; font-size: 0.8125rem; border-radius: 0.5rem; }
-.btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+  .btn-primary { background: var(--maroon-deep); color: white; }
+  .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--maroon-deep) 88%, black); filter: none; }
+  .dark .btn-primary { background: var(--maroon-deep); color: #fff; }
+  .dark .btn-soft { color: #f7ecef; }
+  .btn-ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+  .btn-ghost:hover:not(:disabled) { background: color-mix(in srgb, var(--line) 55%, transparent); filter: none; }
+  .btn-soft { background: var(--maroon-soft); color: var(--maroon); border-color: transparent; }
+  .btn-soft:hover:not(:disabled) { background: color-mix(in srgb, var(--maroon) 18%, transparent); filter: none; }
+  .btn-gold { background: var(--gold); color: #3d0e1f; }
+  .btn-gold:hover:not(:disabled) { filter: brightness(0.96); }
+  .btn-on-dark { background: transparent; color: white; border-color: rgba(255, 255, 255, 0.35); }
+  .btn-on-dark:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); filter: none; }
+  .btn-success { background: var(--success); color: white; }
+  .btn-danger { background: transparent; color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+  .btn-sm { min-height: 36px; padding: 0.4rem 0.75rem; font-size: 0.8125rem; border-radius: 0.5rem; }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .btn, .btn:active:not(:disabled) { transition: none; transform: none; }
@@ -394,10 +410,12 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
 
 /* Home dashboard — distinctive Today surface */
 .home-shell {
+  /* Opacity-only enter avoids transform containing-blocks that clip overlays. */
   animation: home-enter 420ms ease both;
 }
 
 .home-hero {
+  overflow: visible;
   background:
     radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--maroon) 14%, transparent), transparent 55%),
     radial-gradient(90% 70% at 0% 100%, color-mix(in srgb, var(--gold) 16%, transparent), transparent 50%),
@@ -420,14 +438,8 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
 }
 
 @keyframes home-enter {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
