@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { Mark, Wordmark } from "@/components/brand";
-import { ThemeToggle } from "@/components/theme-toggle";
+import { Mark } from "@/components/brand";
+import { LandingHeader } from "@/components/landing-header";
 
 const pillars = [
   ["Problem", "Four plans do not know about each other. A heavy squat day quietly ruins tomorrow's intervals, and a long run quietly ruins the squat. Most apps never say that out loud."],
@@ -20,11 +20,13 @@ const details = [
 export default function LandingPage() {
   return (
     <div className="landing-shell min-w-0">
-      <div className="landing-mesh" aria-hidden />
-      <div className="landing-orb landing-orb-a" aria-hidden />
-      <div className="landing-orb landing-orb-b" aria-hidden />
-      <div className="landing-orb landing-orb-c" aria-hidden />
-      <div className="landing-grain" aria-hidden />
+      <div className="landing-atmosphere" aria-hidden>
+        <div className="landing-mesh" />
+        <div className="landing-orb landing-orb-a" />
+        <div className="landing-orb landing-orb-b" />
+        <div className="landing-orb landing-orb-c" />
+        <div className="landing-grain" />
+      </div>
 
       <a
         href="#main"
@@ -33,16 +35,7 @@ export default function LandingPage() {
         Skip to main content
       </a>
 
-      <header className="landing-header sticky top-0 z-40 safe-top">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-3.5">
-          <Wordmark className="shrink-0 text-sm tracking-[0.04em] text-white sm:text-base" />
-          <nav className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2" aria-label="Account">
-            <ThemeToggle onDark compact />
-            <Link className="btn btn-on-dark hidden md:inline-flex" href="/login">Sign in</Link>
-            <Link className="btn btn-gold btn-sm sm:min-h-11 sm:px-4 sm:text-[0.9375rem]" href="/signup">Start training</Link>
-          </nav>
-        </div>
-      </header>
+      <LandingHeader />
 
       <main id="main">
         <section className="landing-hero relative flex min-h-[min(100dvh-4.25rem,44rem)] flex-col justify-center overflow-hidden px-4 pb-12 pt-8 text-center sm:min-h-[min(100dvh-4.5rem,52rem)] sm:px-6 sm:pb-16 sm:pt-10">

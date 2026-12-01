@@ -437,7 +437,6 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
   isolation: isolate;
   min-height: 100dvh;
   color: #fff;
-  overflow-x: clip;
   background:
     radial-gradient(110% 70% at 50% -18%, rgba(255, 226, 186, 0.38), transparent 55%),
     radial-gradient(65% 50% at -5% 30%, rgba(214, 170, 110, 0.28), transparent 58%),
@@ -446,11 +445,17 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
     linear-gradient(168deg, #9a2148 0%, #6a1635 26%, #4c1228 55%, #35101f 78%, #2a0d19 100%);
 }
 
-.landing-mesh {
+.landing-atmosphere {
   pointer-events: none;
   position: absolute;
   inset: 0;
   z-index: 0;
+  overflow: hidden;
+}
+
+.landing-mesh {
+  position: absolute;
+  inset: 0;
   background:
     linear-gradient(115deg, transparent 40%, rgba(255, 255, 255, 0.05) 50%, transparent 60%),
     linear-gradient(0deg, rgba(20, 6, 12, 0.15), transparent 35%);
@@ -506,8 +511,8 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
 }
 
 .landing-header {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  background: linear-gradient(180deg, #6a1635 0%, #5a1430 100%);
+  border-bottom: none;
+  background: transparent;
 }
 
 .landing-hero {
@@ -697,4 +702,5 @@ label { display: grid; gap: 0.35rem; font-size: 0.875rem; font-weight: 600; }
   .landing-rise {
     animation: none !important;
   }
+
 }
