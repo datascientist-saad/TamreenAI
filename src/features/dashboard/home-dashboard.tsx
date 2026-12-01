@@ -285,20 +285,15 @@ export function HomeDashboard({
         </div>
 
         {bodySignals.length ? (
-          <div
-            className={cn(
-              "relative z-[1] mt-3 grid gap-1.5",
-              bodySignals.length <= 3 ? "grid-cols-3" : "grid-cols-3 sm:grid-cols-6",
-            )}
-          >
+          <div className="relative z-[1] mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
             {bodySignals.map((signal) => (
               <Link
                 key={signal.label}
                 href={signal.href}
-                className="flex min-w-0 items-baseline gap-1.5 rounded-[var(--radius-sm)] bg-elevated/80 px-2 py-1.5 text-xs transition-colors hover:bg-elevated"
+                className="min-w-0 rounded-[var(--radius-sm)] bg-elevated/80 px-2 py-1.5 text-xs transition-colors hover:bg-elevated"
               >
-                <span className="shrink-0 font-semibold uppercase tracking-wide text-muted">{signal.label}</span>
-                <span className="metric min-w-0 truncate font-bold text-ink">
+                <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-muted">{signal.label}</span>
+                <span className="metric mt-0.5 block font-bold leading-tight text-ink">
                   {signal.value}
                   {signal.unit ? <span className="ml-0.5 text-[10px] font-medium text-muted">{signal.unit}</span> : null}
                 </span>
