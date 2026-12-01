@@ -4,36 +4,13 @@ import { HomeDashboard } from "@/features/dashboard/home-dashboard";
 
 export function HomePreviewClient() {
   return (
-    <div className="min-h-screen bg-paper pb-16">
+    <div className="min-h-screen overflow-x-clip bg-paper pb-8">
       <HomeDashboard
         name="Saad"
         hour={9}
         today="2026-11-29"
         isDemo
-        todayWorkouts={[
-          {
-            id: "w1",
-            sport: "running",
-            title: "Tempo run · 8 km",
-            duration_min: 50,
-            objective: "Hold threshold pace with controlled breathing.",
-            why_text: "Builds race-specific endurance for the half.",
-            status: "planned",
-            intensity: "hard",
-            camera: false,
-          },
-          {
-            id: "w2",
-            sport: "strength",
-            title: "Lower body strength",
-            duration_min: 40,
-            objective: "Squat focus, keep knee tracking clean.",
-            why_text: null,
-            status: "planned",
-            intensity: "moderate",
-            camera: true,
-          },
-        ]}
+        todayWorkouts={[]}
         weekWorkouts={[
           { id: "w1", scheduled_date: "2026-11-29", sport: "running", title: "Tempo run", duration_min: 50, status: "planned" },
           { id: "w2", scheduled_date: "2026-11-29", sport: "strength", title: "Lower body", duration_min: 40, status: "planned" },
@@ -129,11 +106,11 @@ export function HomePreviewClient() {
           connection: {
             status: "connected",
             syncStatus: "idle",
-            mode: "oauth",
-            lastSyncAt: "2026-11-29T05:12:00Z",
-            lastSyncAttemptAt: "2026-11-29T05:12:00Z",
+            mode: "personal",
+            lastSyncAt: "2026-12-01T08:40:00Z",
+            lastSyncAttemptAt: "2026-12-01T08:40:00Z",
             lastError: null,
-            externalAthleteId: "demo",
+            externalAthleteId: "145532296",
             grantedScopes: [],
             capabilities: {
               healthSync: true,

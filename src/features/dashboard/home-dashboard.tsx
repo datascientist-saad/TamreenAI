@@ -232,26 +232,28 @@ export function HomeDashboard({
   const stravaConnected = strava?.connection.status === "connected" || strava?.connection.status === "error";
 
   return (
-    <main className="home-shell mx-auto grid w-full min-w-0 max-w-5xl gap-3 px-4 py-4 *:min-w-0 sm:gap-4 sm:py-5 md:max-w-6xl md:px-6 lg:px-8">
-      <section className="home-hero relative rounded-[var(--radius-lg)] border border-line p-4 sm:p-5">
+    <main className="home-shell mx-auto grid w-full min-w-0 max-w-5xl gap-3 px-3 py-3 *:min-w-0 sm:gap-4 sm:px-4 sm:py-5 md:max-w-6xl md:px-6 lg:px-8">
+      <section className="home-hero relative overflow-visible rounded-[var(--radius-lg)] border border-line p-3.5 sm:p-5">
         <div className="home-hero-glow pointer-events-none overflow-hidden rounded-[var(--radius-lg)]" aria-hidden />
-        <header className="relative z-20 flex items-start justify-between gap-3">
-          <div className="min-w-0">
+        <header className="relative z-20 flex items-start justify-between gap-2 sm:gap-3">
+          <div className="min-w-0 flex-1">
             <p className="caption">{dateLabel}</p>
-            <h1 className="page-title mt-0.5">{greeting(name, hour)}</h1>
-            <p className="mt-1.5 max-w-xl text-sm text-muted">{focusLine}</p>
+            <h1 className="page-title mt-0.5 truncate">{greeting(name, hour)}</h1>
+            <p className="mt-1.5 line-clamp-2 max-w-xl text-sm text-muted">{focusLine}</p>
             {isDemo ? <div className="mt-2"><DemoBanner /></div> : null}
           </div>
-          <div className="relative z-30 flex shrink-0 items-center gap-1">
+          <div className="relative z-30 flex shrink-0 items-center gap-0.5 sm:gap-1">
             <GarminWatchControls snapshot={garmin} returnTo="/home" />
             <Link href="/notifications" className="btn btn-ghost btn-sm min-h-11 min-w-11" aria-label="Notifications">
               <Bell size={16} strokeWidth={1.75} aria-hidden />
             </Link>
-            <Link href="/profile" className="btn btn-ghost btn-sm">Profile</Link>
+            <span className="hidden md:contents">
+              <Link href="/profile" className="btn btn-ghost btn-sm min-h-11">Profile</Link>
+            </span>
           </div>
         </header>
 
-        <div className="relative z-[1] mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="relative z-[1] mt-3.5 grid grid-cols-2 gap-2 sm:mt-4 sm:grid-cols-4">
           <MetricCard
             label="Readiness"
             value={readinessScore == null ? "—" : Math.round(readinessScore)}
@@ -285,12 +287,12 @@ export function HomeDashboard({
         </div>
 
         {bodySignals.length ? (
-          <div className="relative z-[1] mt-3 flex gap-2 overflow-x-auto pb-0.5">
+          <div className="relative z-[1] mt-3 flex flex-wrap gap-2">
             {bodySignals.map((signal) => (
               <Link
                 key={signal.label}
                 href={signal.href}
-                className="shrink-0 rounded-[var(--radius-sm)] bg-elevated/80 px-2.5 py-1.5 text-xs transition-colors hover:bg-elevated"
+                className="inline-flex min-h-9 max-w-full items-center rounded-[var(--radius-sm)] bg-elevated/80 px-2.5 py-1.5 text-xs transition-colors hover:bg-elevated"
               >
                 <span className="font-semibold uppercase tracking-wide text-muted">{signal.label}</span>
                 <span className="metric ml-1.5 font-bold text-ink">
