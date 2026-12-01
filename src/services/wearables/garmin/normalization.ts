@@ -51,7 +51,17 @@ export function mapGarminSport(activityType: string | null | undefined): Normali
   if (/(cycl|bike|biking|indoor_cycling|virtual_ride)/.test(t)) return "cycling";
   if (/(swim|open_water|lap_swimming|pool)/.test(t)) return "swimming";
   if (/(strength|weight|gym|hiit|functional|cross.?train|pilates|yoga|mobility)/.test(t)) return "strength";
+  if (/(walk|hiking|hike|casual_walking|speed_walking)/.test(t)) return "walking";
   return "other";
+}
+
+/** Garmin Intensity Minutes = moderate + 2 × vigorous. */
+export function garminIntensityMinutes(moderate: number | null, vigorous: number | null): number | null {
+  if (moderate == null && vigorous == null) return null;
+  const m = moderate ?? 0;
+  const v = vigorous ?? 0;
+  if (!Number.isFinite(m) || !Number.isFinite(v)) return null;
+  return Math.round(m + 2 * v);
 }
 
 export function normalizeGarminDaily(raw: Record<string, unknown>): NormalizedDailySummary | null {
@@ -66,6 +76,30 @@ export function normalizeGarminDaily(raw: Record<string, unknown>): NormalizedDa
   const hr = raw.timeOffsetHeartRateSamples as unknown;
   void hr;
 
+  const moderateSeconds = num(raw.moderateIntensityDurationInSeconds);
+  const vigorousSeconds = num(raw.vigorousIntensityDurationInSeconds);
+  const intensityFromSeconds = moderateSeconds != null || vigorousSeconds != null
+    ? garminIntensityMinutes(
+      moderateSeconds != null ? moderateSeconds / 60 : null,
+      vigorousSeconds != null ? vigorousSeconds / 60 : null,
+    )
+    : null;
+
+  const bodyBatteryCurrent = int(
+    bodyBattery?.latest
+    ?? bodyBattery?.mostRecent
+    ?? raw.bodyBatteryMostRecentValue
+    ?? raw.bodyBatteryCurrent
+    ?? raw.latestValue,
+  );
+  const bodyBatteryHighest = int(
+    bodyBattery?.highest
+    ?? raw.bodyBatteryHighestValue
+    ?? raw.maxValue
+    ?? bodyBatteryCurrent,
+  );
+  const bodyBatteryLowest = int(bodyBattery?.lowest ?? raw.bodyBatteryLowestValue ?? raw.minValue);
+
   return {
     provider: "garmin",
     summaryDay: day,
@@ -73,9 +107,7 @@ export function normalizeGarminDaily(raw: Record<string, unknown>): NormalizedDa
     steps: int(raw.steps ?? raw.totalSteps),
     distanceM: num(raw.distanceInMeters ?? raw.distance),
     activeMinutes: int(raw.activeTimeInSeconds != null ? Number(raw.activeTimeInSeconds) / 60 : raw.activeMinutes),
-    intensityMinutes: int(raw.moderateIntensityDurationInSeconds != null
-      ? (Number(raw.moderateIntensityDurationInSeconds) + Number(raw.vigorousIntensityDurationInSeconds ?? 0)) / 60
-      : raw.intensityMinutes),
+    intensityMinutes: intensityFromSeconds ?? int(raw.intensityMinutes),
     sedentarySeconds: int(raw.sedentarySeconds ?? raw.sedentaryDurationInSeconds),
     floorsClimbed: num(raw.floorsClimbed ?? raw.floors),
     elevationGainM: num(raw.elevationGainInMeters ?? raw.elevationGain),
@@ -88,13 +120,9 @@ export function normalizeGarminDaily(raw: Record<string, unknown>): NormalizedDa
     avgHeartRate: int(raw.averageHeartRateInBeatsPerMinute ?? raw.averageHeartRate),
     bodyBatteryCharged: int(bodyBattery?.charged ?? raw.bodyBatteryChargedValue ?? raw.chargedValue),
     bodyBatteryDrained: int(bodyBattery?.drained ?? raw.bodyBatteryDrainedValue ?? raw.drainedValue),
-    bodyBatteryHighest: int(
-      bodyBattery?.highest
-      ?? raw.bodyBatteryHighestValue
-      ?? raw.bodyBatteryMostRecentValue
-      ?? raw.maxValue,
-    ),
-    bodyBatteryLowest: int(bodyBattery?.lowest ?? raw.bodyBatteryLowestValue ?? raw.minValue),
+    bodyBatteryHighest,
+    bodyBatteryLowest,
+    bodyBatteryCurrent: bodyBatteryCurrent ?? bodyBatteryHighest,
     stressAvg: num(raw.averageStressLevel ?? raw.stressAvg),
     stressMax: num(raw.maxStressLevel ?? raw.stressMax),
     spo2Avg: num(raw.averageSpo2 ?? raw.spo2Average),
@@ -104,6 +132,7 @@ export function normalizeGarminDaily(raw: Record<string, unknown>): NormalizedDa
     meta: {
       startTimeInSeconds: raw.startTimeInSeconds ?? null,
       durationInSeconds: raw.durationInSeconds ?? null,
+      bodyBatteryCurrent: bodyBatteryCurrent ?? bodyBatteryHighest,
     },
   };
 }
@@ -129,6 +158,15 @@ export function normalizeGarminSleep(raw: Record<string, unknown>): NormalizedSl
   const levels = (raw.sleepLevelsMap ?? raw.sleepScores ?? {}) as Record<string, unknown>;
   void levels;
 
+  const napSeconds = int(raw.napTimeSeconds ?? raw.napDurationInSeconds);
+  const explicitNap = Boolean(raw.nap ?? raw.isNap)
+    || (napSeconds != null && napSeconds > 0 && (durationSeconds == null || durationSeconds <= napSeconds + 60));
+  // Short fragments (< 90 min) with almost no REM are almost always naps / aborted sleeps.
+  const shortFragmentNap = durationSeconds != null
+    && durationSeconds > 0
+    && durationSeconds < 90 * 60
+    && (int(raw.remSleepInSeconds ?? raw.remSleepSeconds) ?? 0) === 0;
+
   return {
     provider: "garmin",
     providerSleepId,
@@ -153,7 +191,7 @@ export function normalizeGarminSleep(raw: Record<string, unknown>): NormalizedSl
     averageStress: num(raw.averageStressLevel ?? raw.averageStress),
     averageHeartRate: int(raw.averageHeartRate ?? raw.avgHeartRate),
     overnightHrvMs: num(raw.avgOvernightHrv ?? raw.hrv ?? raw.lastNightAvg),
-    isNap: Boolean(raw.nap ?? raw.isNap),
+    isNap: explicitNap || shortFragmentNap,
     quality: "medium",
     meta: {
       validation: raw.validation ?? null,

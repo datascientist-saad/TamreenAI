@@ -60,7 +60,10 @@ export function GarminHealthStrip({
       href: "/health/metrics/body_battery",
       icon: Battery,
       label: "Body Battery",
-      value: daily?.body_battery_highest != null ? trendLabel(Number(daily.body_battery_highest)) : "—",
+      value: (() => {
+        const current = daily?.body_battery_current ?? daily?.body_battery_highest;
+        return current != null ? trendLabel(Number(current)) : "—";
+      })(),
       unit: "",
     },
     {

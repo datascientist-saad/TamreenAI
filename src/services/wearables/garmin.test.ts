@@ -127,8 +127,10 @@ test("Personal API flatteners map nested Connect payloads", () => {
   }));
   assert.equal(daily?.steps, 16300);
   assert.equal(daily?.restingHeartRate, 52);
-  assert.equal(daily?.intensityMinutes, 30);
+  // Garmin Intensity Minutes = moderate + 2×vigorous → 20 + 2×10 = 40
+  assert.equal(daily?.intensityMinutes, 40);
   assert.equal(daily?.bodyBatteryHighest, 90);
+  assert.equal(daily?.bodyBatteryCurrent, 35);
   assert.equal(daily?.activeCalories, 500);
 
   const sleep = normalizeGarminSleep(flattenPersonalSleep({
@@ -177,10 +179,14 @@ test("normalize Garmin daily / sleep / activity without inventing zeros", () => 
     steps: 8123,
     restingHeartRateInBeatsPerMinute: 52,
     bodyBatteryMostRecentValue: 71,
+    moderateIntensityDurationInSeconds: 600,
+    vigorousIntensityDurationInSeconds: 300,
   });
   assert.equal(daily?.steps, 8123);
   assert.equal(daily?.restingHeartRate, 52);
   assert.equal(daily?.activeCalories, null);
+  assert.equal(daily?.bodyBatteryCurrent, 71);
+  assert.equal(daily?.intensityMinutes, 20); // 10 + 2×5
 
   const sleep = normalizeGarminSleep({
     summaryId: "sleep-1",
@@ -192,6 +198,16 @@ test("normalize Garmin daily / sleep / activity without inventing zeros", () => 
   assert.equal(sleep?.durationSeconds, 25_200);
   assert.equal(sleep?.sleepScore, 82);
   assert.equal(sleep?.overnightHrvMs, null);
+  assert.equal(sleep?.isNap, false);
+
+  const nap = normalizeGarminSleep({
+    summaryId: "nap-1",
+    calendarDate: "2026-11-27",
+    durationInSeconds: 1440,
+    remSleepInSeconds: 0,
+    overallSleepScore: { value: 25 },
+  });
+  assert.equal(nap?.isNap, true);
 
   const activity = normalizeGarminActivity({
     activityId: "act-9",
@@ -202,7 +218,14 @@ test("normalize Garmin daily / sleep / activity without inventing zeros", () => 
   });
   assert.equal(activity?.sport, "running");
   assert.equal(mapGarminSport("lap_swimming"), "swimming");
+  assert.equal(mapGarminSport("walking"), "walking");
   assert.equal(normalizeGarminHrv({ calendarDate: "2026-11-28" })?.overnightHrvMs, null);
+  assert.equal(
+    normalizeGarminHrv(flattenPersonalHrv({
+      hrvSummary: { calendarDate: "2026-11-28", lastNightAvg: 79, status: "UNBALANCED" },
+    }))?.overnightHrvMs,
+    79,
+  );
 });
 
 test("unavailable metrics stay null — never display as zero", () => {

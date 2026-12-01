@@ -270,7 +270,8 @@ function GarminView({ data }: { data: RecordsBoardData }) {
             <div className="min-w-0">
               <p className="truncate font-semibold leading-tight">{activity.title || activity.activity_type || activity.sport}</p>
               <p className="text-xs text-muted">
-                {(SPORT_CONFIG[activity.sport]?.label ?? activity.sport)}
+                {(SPORT_CONFIG[normalizeSport(activity.activity_type || activity.sport)]?.label
+                  ?? normalizeSport(activity.activity_type || activity.sport))}
                 {" · "}
                 {new Date(activity.started_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}
                 {activity.distance_m ? ` · ${fmtDistance(Number(activity.distance_m))}` : ""}
@@ -326,13 +327,13 @@ function SportsView({ data }: { data: RecordsBoardData }) {
 
       {[...new Set([
         ...data.sports,
-        ...data.garminActivities.map((a) => normalizeSport(a.sport || a.activity_type)),
+        ...data.garminActivities.map((a) => normalizeSport(a.activity_type || a.sport)),
         ...data.stravaActivities.map((a) => normalizeSport(a.sport_type ?? a.type)),
       ])].map((sport) => {
         const config = SPORT_CONFIG[sport] ?? { label: sport, color: "#8a1538", bg: "rgba(138,21,56,0.06)" };
         const sportMarks = data.marks.filter((m) => m.sport === sport);
         const garminActs = data.garminActivities.filter(
-          (a) => normalizeSport(a.sport || a.activity_type) === sport,
+          (a) => normalizeSport(a.activity_type || a.sport) === sport,
         );
         const stravaActs = data.stravaActivities.filter(
           (a) => normalizeSport(a.sport_type ?? a.type) === sport,

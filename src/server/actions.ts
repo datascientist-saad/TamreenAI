@@ -1637,7 +1637,9 @@ export async function askCoach(
         label: "Garmin daily summary",
         detail: [
           latestDaily.resting_heart_rate != null ? `RHR ${latestDaily.resting_heart_rate}` : null,
-          latestDaily.body_battery_highest != null ? `Body Battery ${latestDaily.body_battery_highest}` : null,
+          (latestDaily.body_battery_current ?? latestDaily.body_battery_highest) != null
+            ? `Body Battery ${latestDaily.body_battery_current ?? latestDaily.body_battery_highest}`
+            : null,
           latestDaily.steps != null ? `Steps ${latestDaily.steps}` : null,
         ].filter(Boolean).join(" · ") || "Connected but fields unavailable for the latest day.",
       }

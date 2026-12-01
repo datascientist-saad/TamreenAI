@@ -210,7 +210,7 @@ export async function loadRecordsBoard(
     supabase
       .from("wearable_daily_summaries")
       .select(
-        "summary_day, steps, distance_m, active_calories, resting_heart_rate, avg_heart_rate, max_heart_rate, body_battery_highest, body_battery_lowest, stress_avg, active_minutes, intensity_minutes",
+        "summary_day, steps, distance_m, active_calories, resting_heart_rate, avg_heart_rate, max_heart_rate, body_battery_highest, body_battery_lowest, body_battery_current, stress_avg, active_minutes, intensity_minutes",
       )
       .eq("user_id", userId)
       .eq("provider", "garmin")
@@ -441,7 +441,10 @@ export async function loadRecordsBoard(
   const totalGarminKm = garminActivities.reduce((sum, row) => sum + Number(row.distance_m ?? 0), 0) / 1000;
   const peakBattery = maxOf(
     garminDaily
-      .map((row) => (row.body_battery_highest != null ? Number(row.body_battery_highest) : null))
+      .map((row) => {
+        const value = row.body_battery_current ?? row.body_battery_highest;
+        return value != null ? Number(value) : null;
+      })
       .filter((n): n is number => n != null),
   );
 
@@ -524,7 +527,10 @@ export async function loadRecordsBoard(
       garminSteps: toSeries(garminDaily.map((row) => ({ day: row.summary_day, value: row.steps }))),
       garminRhr: toSeries(garminDaily.map((row) => ({ day: row.summary_day, value: row.resting_heart_rate }))),
       garminBodyBattery: toSeries(
-        garminDaily.map((row) => ({ day: row.summary_day, value: row.body_battery_highest })),
+        garminDaily.map((row) => ({
+          day: row.summary_day,
+          value: row.body_battery_current ?? row.body_battery_highest,
+        })),
       ),
       garminSleepScore: toSeries(
         garminSleep.map((row) => ({ day: row.sleep_day, value: row.sleep_score })),
