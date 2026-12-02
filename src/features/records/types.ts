@@ -33,6 +33,7 @@ export interface GarminDailyRow {
   max_heart_rate: number | null;
   body_battery_highest: number | null;
   body_battery_lowest: number | null;
+  body_battery_current: number | null;
   stress_avg: number | null;
   active_minutes: number | null;
   intensity_minutes: number | null;

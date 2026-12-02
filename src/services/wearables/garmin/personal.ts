@@ -5,6 +5,7 @@
  */
 
 import { GarminHttpError } from "./auth";
+import { garminIntensityMinutes } from "./normalization";
 
 export const GARMIN_PERSONAL_BASE_URL = "https://personal.connectapi.garmin.com";
 
@@ -86,8 +87,10 @@ export function flattenPersonalDaily(raw: Record<string, unknown>): Record<strin
   const respiration = asRecord(raw.respiration) ?? {};
   const pulseOx = asRecord(raw.pulseOx) ?? {};
 
-  const moderate = nestedNum(intensity.moderate) ?? 0;
-  const vigorous = nestedNum(intensity.vigorous) ?? 0;
+  const moderate = nestedNum(intensity.moderate, intensity.moderateMinutes);
+  const vigorous = nestedNum(intensity.vigorous, intensity.vigorousMinutes);
+  // Prefer an explicit total when Garmin already applied the ×2 vigorous rule.
+  const intensityTotal = nestedNum(intensity.total, intensity.value, raw.intensityMinutes);
 
   return {
     calendarDate: raw.calendarDate,
@@ -101,15 +104,15 @@ export function flattenPersonalDaily(raw: Record<string, unknown>): Record<strin
     restingHeartRateInBeatsPerMinute: nestedNum(heartRate.restingValue),
     minHeartRateInBeatsPerMinute: nestedNum(heartRate.minValue),
     maxHeartRateInBeatsPerMinute: nestedNum(heartRate.maxValue),
-    // Personal intensity fields are already minutes.
-    intensityMinutes: Math.round(moderate + vigorous),
+    // Personal intensity fields are minutes. Garmin Connect total = moderate + 2×vigorous.
+    intensityMinutes: intensityTotal ?? garminIntensityMinutes(moderate, vigorous),
     averageStressLevel: nestedNum(stress.avgLevel),
     maxStressLevel: nestedNum(stress.maxLevel),
     bodyBatteryChargedValue: nestedNum(bodyBattery.chargedValue),
     bodyBatteryDrainedValue: nestedNum(bodyBattery.drainedValue),
-    bodyBatteryHighestValue: nestedNum(bodyBattery.maxValue, bodyBattery.latestValue),
+    bodyBatteryHighestValue: nestedNum(bodyBattery.maxValue),
     bodyBatteryLowestValue: nestedNum(bodyBattery.minValue),
-    bodyBatteryMostRecentValue: nestedNum(bodyBattery.latestValue),
+    bodyBatteryMostRecentValue: nestedNum(bodyBattery.latestValue, bodyBattery.mostRecentValue),
     avgWakingRespirationValue: nestedNum(respiration.avgValue),
     averageSpo2: nestedNum(pulseOx.avgValue, pulseOx.averageSpO2),
   };
@@ -127,13 +130,15 @@ export function flattenPersonalSleep(raw: Record<string, unknown>): Record<strin
   const endMs = nestedNum(dto.sleepEndTimestampGMT, dto.sleepEndTimestampLocal);
   const scores = asRecord(dto.sleepScores) ?? asRecord(raw.sleepScores);
   const overall = scores ? asRecord(scores.overall) : null;
+  const napTimeSeconds = nestedNum(dto.napTimeSeconds, raw.napTimeSeconds);
+  const sleepTimeSeconds = nestedNum(dto.sleepTimeSeconds, raw.sleepTimeSeconds);
 
   return {
     summaryId: id != null ? String(id) : `sleep:${calendarDate}`,
     calendarDate,
     startTimeInSeconds: startMs != null ? Math.floor(startMs / 1000) : null,
     endTime: endMs != null ? new Date(endMs).toISOString() : null,
-    durationInSeconds: nestedNum(dto.sleepTimeSeconds),
+    durationInSeconds: sleepTimeSeconds ?? napTimeSeconds,
     deepSleepDurationInSeconds: nestedNum(dto.deepSleepSeconds),
     lightSleepDurationInSeconds: nestedNum(dto.lightSleepSeconds),
     remSleepInSeconds: nestedNum(dto.remSleepSeconds),
@@ -145,7 +150,9 @@ export function flattenPersonalSleep(raw: Record<string, unknown>): Record<strin
     averageStressLevel: nestedNum(dto.avgSleepStress, raw.avgSleepStress),
     averageHeartRate: nestedNum(dto.avgHeartRate, raw.avgHeartRate),
     avgOvernightHrv: nestedNum(dto.avgOvernightHrv, raw.avgOvernightHrv),
-    nap: Boolean(dto.napTimeSeconds && Number(dto.napTimeSeconds) > 0 && !dto.sleepTimeSeconds),
+    napTimeSeconds,
+    nap: Boolean(dto.nap ?? raw.nap)
+      || (napTimeSeconds != null && napTimeSeconds > 0 && (sleepTimeSeconds == null || sleepTimeSeconds <= napTimeSeconds + 60)),
   };
 }
 
@@ -185,12 +192,14 @@ export function flattenPersonalActivity(raw: Record<string, unknown>): Record<st
 }
 
 export function flattenPersonalHrv(raw: Record<string, unknown>): Record<string, unknown> {
+  const summary = asRecord(raw.hrvSummary) ?? raw;
+  const calendarDate = summary.calendarDate ?? raw.calendarDate;
   return {
-    calendarDate: raw.calendarDate,
-    lastNightAvg: nestedNum(raw.lastNightAvg),
-    weeklyAvg: nestedNum(raw.weeklyAvg),
-    status: raw.status,
-    summaryId: raw.calendarDate != null ? `hrv:${raw.calendarDate}` : null,
+    calendarDate,
+    lastNightAvg: nestedNum(summary.lastNightAvg, raw.lastNightAvg),
+    weeklyAvg: nestedNum(summary.weeklyAvg, raw.weeklyAvg),
+    status: summary.status ?? raw.status,
+    summaryId: calendarDate != null ? `hrv:${calendarDate}` : null,
   };
 }
 

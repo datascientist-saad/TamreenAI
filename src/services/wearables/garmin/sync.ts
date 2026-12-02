@@ -390,6 +390,7 @@ export async function upsertGarminDailies(
       body_battery_drained: summary.bodyBatteryDrained,
       body_battery_highest: summary.bodyBatteryHighest,
       body_battery_lowest: summary.bodyBatteryLowest,
+      body_battery_current: summary.bodyBatteryCurrent,
       stress_avg: summary.stressAvg,
       stress_max: summary.stressMax,
       spo2_avg: summary.spo2Avg,
@@ -407,37 +408,76 @@ export async function upsertGarminDailies(
   return count;
 }
 
+async function replaceGarminHealthMeasurements(
+  supabase: SupabaseClient,
+  userId: string,
+  metricSlugs: string[],
+  measuredAt: string,
+  method: string,
+  rows: Array<{
+    metric_slug: string;
+    value?: number | null;
+    value_text?: string | null;
+    unit: string;
+    notes?: string;
+  }>,
+) {
+  const dayStart = `${measuredAt.slice(0, 10)}T00:00:00.000Z`;
+  const dayEnd = `${measuredAt.slice(0, 10)}T23:59:59.999Z`;
+  await supabase
+    .from("health_measurements")
+    .update({ deleted_at: new Date().toISOString() })
+    .eq("user_id", userId)
+    .eq("source", "garmin")
+    .eq("method", method)
+    .in("metric_slug", metricSlugs)
+    .gte("measured_at", dayStart)
+    .lte("measured_at", dayEnd)
+    .is("deleted_at", null);
+
+  for (const row of rows) {
+    if (row.value == null && (row.value_text == null || row.value_text === "")) continue;
+    await supabase.from("health_measurements").insert({
+      user_id: userId,
+      metric_slug: row.metric_slug,
+      value: row.value ?? null,
+      value_text: row.value_text ?? null,
+      unit: row.unit,
+      measured_at: measuredAt,
+      method,
+      source: "garmin",
+      notes: row.notes ?? "",
+      data_origin: "system",
+    });
+  }
+}
+
 async function mirrorDailyToHealthMeasurements(
   supabase: SupabaseClient,
   userId: string,
   summary: NonNullable<ReturnType<typeof normalizeGarminDaily>>,
 ) {
   const measuredAt = `${summary.summaryDay}T12:00:00.000Z`;
-  const entries: Array<{ slug: string; value: number | null; unit: string }> = [
-    { slug: "resting_hr", value: summary.restingHeartRate ?? null, unit: "bpm" },
-    { slug: "daily_steps", value: summary.steps ?? null, unit: "steps" },
-    { slug: "active_calories", value: summary.activeCalories ?? null, unit: "kcal" },
-    { slug: "stress_avg", value: summary.stressAvg ?? null, unit: "score" },
-    { slug: "body_battery", value: summary.bodyBatteryHighest ?? null, unit: "score" },
-    { slug: "spo2", value: summary.spo2Avg ?? null, unit: "%" },
-    { slug: "respiration_rate", value: summary.respirationAvg ?? null, unit: "brpm" },
-    { slug: "intensity_minutes", value: summary.intensityMinutes ?? null, unit: "min" },
-    { slug: "floors_climbed", value: summary.floorsClimbed ?? null, unit: "floors" },
+  const bodyBattery = summary.bodyBatteryCurrent ?? summary.bodyBatteryHighest ?? null;
+  const entries = [
+    { metric_slug: "resting_hr", value: summary.restingHeartRate ?? null, unit: "bpm" },
+    { metric_slug: "daily_steps", value: summary.steps ?? null, unit: "steps" },
+    { metric_slug: "active_calories", value: summary.activeCalories ?? null, unit: "kcal" },
+    { metric_slug: "stress_avg", value: summary.stressAvg ?? null, unit: "score" },
+    { metric_slug: "body_battery", value: bodyBattery, unit: "score" },
+    { metric_slug: "spo2", value: summary.spo2Avg ?? null, unit: "%" },
+    { metric_slug: "respiration_rate", value: summary.respirationAvg ?? null, unit: "brpm" },
+    { metric_slug: "intensity_minutes", value: summary.intensityMinutes ?? null, unit: "min" },
+    { metric_slug: "floors_climbed", value: summary.floorsClimbed ?? null, unit: "floors" },
   ];
-  for (const entry of entries) {
-    if (entry.value == null) continue;
-    await supabase.from("health_measurements").insert({
-      user_id: userId,
-      metric_slug: entry.slug,
-      value: entry.value,
-      unit: entry.unit,
-      measured_at: measuredAt,
-      method: "garmin_daily",
-      source: "garmin",
-      notes: "Imported from Garmin daily summary",
-      data_origin: "system",
-    });
-  }
+  await replaceGarminHealthMeasurements(
+    supabase,
+    userId,
+    entries.map((entry) => entry.metric_slug),
+    measuredAt,
+    "garmin_daily",
+    entries.map((entry) => ({ ...entry, notes: "Imported from Garmin daily summary" })),
+  );
 }
 
 export async function upsertGarminSleeps(
@@ -476,52 +516,49 @@ export async function upsertGarminSleeps(
     }, { onConflict: "user_id,provider,provider_sleep_id" });
     if (!error) {
       count += 1;
+      const measuredAt = sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`;
+      const sleepRows: Array<{
+        metric_slug: string;
+        value?: number | null;
+        unit: string;
+        notes?: string;
+      }> = [];
       if (sleep.durationSeconds != null) {
-        await supabase.from("health_measurements").insert({
-          user_id: userId,
+        sleepRows.push({
           metric_slug: "sleep_duration",
           value: Math.round((sleep.durationSeconds / 3600) * 100) / 100,
           unit: "hours",
-          measured_at: sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`,
-          method: "garmin_sleep",
-          source: "garmin",
           notes: sleep.isNap ? "Nap" : "Main sleep",
-          data_origin: "system",
         });
       }
       if (sleep.sleepScore != null) {
-        await supabase.from("health_measurements").insert({
-          user_id: userId,
+        sleepRows.push({
           metric_slug: "sleep_score",
           value: sleep.sleepScore,
           unit: "score",
-          measured_at: sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`,
-          method: "garmin_sleep",
-          source: "garmin",
-          data_origin: "system",
         });
       }
       if (sleep.overnightHrvMs != null) {
-        await supabase.from("health_measurements").insert({
-          user_id: userId,
+        sleepRows.push({
           metric_slug: "overnight_hrv",
           value: sleep.overnightHrvMs,
           unit: "ms",
-          measured_at: sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`,
-          method: "garmin_sleep",
-          source: "garmin",
-          data_origin: "system",
         });
-        await supabase.from("health_measurements").insert({
-          user_id: userId,
+        sleepRows.push({
           metric_slug: "hrv",
           value: sleep.overnightHrvMs,
           unit: "ms",
-          measured_at: sleep.endAt ?? `${sleep.sleepDay}T08:00:00.000Z`,
-          method: "garmin_overnight_hrv",
-          source: "garmin",
-          data_origin: "system",
         });
+      }
+      if (sleepRows.length) {
+        await replaceGarminHealthMeasurements(
+          supabase,
+          userId,
+          [...new Set(sleepRows.map((row) => row.metric_slug))],
+          measuredAt,
+          "garmin_sleep",
+          sleepRows,
+        );
       }
     }
   }
@@ -647,40 +684,61 @@ export async function upsertGarminHrv(
     if (!row || typeof row !== "object") continue;
     const hrv = normalizeGarminHrv(row as Record<string, unknown>);
     if (!hrv || hrv.overnightHrvMs == null) continue;
-    await supabase.from("health_measurements").insert({
-      user_id: userId,
-      metric_slug: "overnight_hrv",
-      value: hrv.overnightHrvMs,
-      unit: "ms",
-      measured_at: `${hrv.day}T08:00:00.000Z`,
-      method: "garmin_hrv",
-      source: "garmin",
-      notes: hrv.status ? `HRV status: ${hrv.status}` : "",
-      data_origin: "system",
-    });
-    await supabase.from("health_measurements").insert({
-      user_id: userId,
-      metric_slug: "hrv",
-      value: hrv.overnightHrvMs,
-      unit: "ms",
-      measured_at: `${hrv.day}T08:00:00.000Z`,
-      method: "garmin_hrv",
-      source: "garmin",
-      data_origin: "system",
-    });
-    if (hrv.status) {
-      await supabase.from("health_measurements").insert({
-        user_id: userId,
-        metric_slug: "hrv_status",
-        value: null,
-        value_text: hrv.status,
-        unit: "text",
-        measured_at: `${hrv.day}T08:00:00.000Z`,
-        method: "garmin_hrv",
-        source: "garmin",
-        data_origin: "system",
-      });
-    }
+    const measuredAt = `${hrv.day}T08:00:00.000Z`;
+    // Drop prior Garmin HRV rows for the day across methods (sleep + hrv service)
+    // so Sync Now does not stack duplicate history points.
+    const dayStart = `${hrv.day}T00:00:00.000Z`;
+    const dayEnd = `${hrv.day}T23:59:59.999Z`;
+    await supabase
+      .from("health_measurements")
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("user_id", userId)
+      .eq("source", "garmin")
+      .in("metric_slug", ["overnight_hrv", "hrv", "hrv_status"])
+      .in("method", ["garmin_hrv", "garmin_sleep", "garmin_overnight_hrv"])
+      .gte("measured_at", dayStart)
+      .lte("measured_at", dayEnd)
+      .is("deleted_at", null);
+
+    await replaceGarminHealthMeasurements(
+      supabase,
+      userId,
+      ["overnight_hrv", "hrv", "hrv_status"],
+      measuredAt,
+      "garmin_hrv",
+      [
+        {
+          metric_slug: "overnight_hrv",
+          value: hrv.overnightHrvMs,
+          unit: "ms",
+          notes: hrv.status ? `HRV status: ${hrv.status}` : "",
+        },
+        {
+          metric_slug: "hrv",
+          value: hrv.overnightHrvMs,
+          unit: "ms",
+        },
+        ...(hrv.status
+          ? [{
+            metric_slug: "hrv_status",
+            value: null as number | null,
+            value_text: hrv.status,
+            unit: "text",
+          }]
+          : []),
+      ],
+    );
+
+    // Sleep DTOs often omit overnight HRV; keep the sleep row aligned with HRV service values
+    // so home / Garmin strip can show the same number athletes see in Connect.
+    await supabase
+      .from("wearable_sleep_sessions")
+      .update({ overnight_hrv_ms: hrv.overnightHrvMs, synced_at: new Date().toISOString() })
+      .eq("user_id", userId)
+      .eq("provider", "garmin")
+      .eq("sleep_day", hrv.day)
+      .eq("is_nap", false);
+
     count += 1;
   }
   return count;
@@ -696,31 +754,24 @@ export async function upsertGarminUserMetrics(
     if (!row || typeof row !== "object") continue;
     const metrics = normalizeGarminUserMetrics(row as Record<string, unknown>);
     if (!metrics) continue;
+    const measuredAt = `${metrics.day}T12:00:00.000Z`;
+    const metricRows: Array<{ metric_slug: string; value: number | null; unit: string }> = [];
     if (metrics.vo2Max != null) {
-      await supabase.from("health_measurements").insert({
-        user_id: userId,
-        metric_slug: "vo2_max",
-        value: metrics.vo2Max,
-        unit: "ml/kg/min",
-        measured_at: `${metrics.day}T12:00:00.000Z`,
-        method: "garmin_user_metrics",
-        source: "garmin",
-        data_origin: "system",
-      });
-      count += 1;
+      metricRows.push({ metric_slug: "vo2_max", value: metrics.vo2Max, unit: "ml/kg/min" });
     }
     if (metrics.fitnessAge != null) {
-      await supabase.from("health_measurements").insert({
-        user_id: userId,
-        metric_slug: "fitness_age",
-        value: metrics.fitnessAge,
-        unit: "years",
-        measured_at: `${metrics.day}T12:00:00.000Z`,
-        method: "garmin_user_metrics",
-        source: "garmin",
-        data_origin: "system",
-      });
-      count += 1;
+      metricRows.push({ metric_slug: "fitness_age", value: metrics.fitnessAge, unit: "years" });
+    }
+    if (metricRows.length) {
+      await replaceGarminHealthMeasurements(
+        supabase,
+        userId,
+        metricRows.map((row) => row.metric_slug),
+        measuredAt,
+        "garmin_user_metrics",
+        metricRows,
+      );
+      count += metricRows.length;
     }
   }
   return count;

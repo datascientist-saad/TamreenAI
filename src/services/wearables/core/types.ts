@@ -195,6 +195,8 @@ export interface NormalizedDailySummary {
   bodyBatteryDrained?: number | null;
   bodyBatteryHighest?: number | null;
   bodyBatteryLowest?: number | null;
+  /** Most recent Body Battery reading (Garmin Connect card value). */
+  bodyBatteryCurrent?: number | null;
   stressAvg?: number | null;
   stressMax?: number | null;
   spo2Avg?: number | null;
@@ -230,7 +232,7 @@ export interface NormalizedSleepSession {
 export interface NormalizedExternalActivity {
   provider: WearableProviderId;
   providerActivityId: string;
-  sport: "running" | "cycling" | "swimming" | "strength" | "other";
+  sport: "running" | "cycling" | "swimming" | "strength" | "walking" | "other";
   activityType?: string | null;
   title?: string | null;
   startedAt: string;

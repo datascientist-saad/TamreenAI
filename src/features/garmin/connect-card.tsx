@@ -92,7 +92,11 @@ export function GarminConnectCard({
       {linked && daily ? (
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Metric label="Resting HR" value={daily.resting_heart_rate as number | null} unit="bpm" />
-          <Metric label="Body Battery" value={daily.body_battery_highest as number | null} unit="" />
+          <Metric
+            label="Body Battery"
+            value={(daily.body_battery_current ?? daily.body_battery_highest) as number | null}
+            unit=""
+          />
           <Metric label="Steps" value={daily.steps as number | null} unit="" />
           <Metric label="Stress" value={daily.stress_avg as number | null} unit="" />
         </dl>

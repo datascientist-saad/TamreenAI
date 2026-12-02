@@ -51,7 +51,7 @@ export async function loadGarminSnapshot(
   userId: string,
   activityLimit = 5,
 ): Promise<GarminSnapshot> {
-  const [{ data: connection }, { data: daily }, { data: sleep }, { data: activities }, { data: readiness }] = await Promise.all([
+  const [{ data: connection }, { data: daily }, { data: sleep }, { data: activities }, { data: readiness }, { data: latestHrv }] = await Promise.all([
     supabase
       .from("wearable_connections")
       .select("status, sync_status, mode, last_sync_at, last_sync_attempt_at, last_error, external_athlete_id, granted_scopes, capabilities, connected_at")
@@ -73,6 +73,7 @@ export async function loadGarminSnapshot(
       .eq("provider", "garmin")
       .eq("is_nap", false)
       .order("sleep_day", { ascending: false })
+      .order("duration_seconds", { ascending: false })
       .limit(1)
       .maybeSingle(),
     supabase
@@ -88,6 +89,16 @@ export async function loadGarminSnapshot(
       .select("*")
       .eq("user_id", userId)
       .order("scored_on", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from("health_measurements")
+      .select("value, measured_at")
+      .eq("user_id", userId)
+      .eq("source", "garmin")
+      .eq("metric_slug", "overnight_hrv")
+      .is("deleted_at", null)
+      .order("measured_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
   ]);
@@ -121,6 +132,32 @@ export async function loadGarminSnapshot(
     }
   }
 
+  const sleepView = sleep ? { ...(sleep as Record<string, unknown>) } : null;
+  if (sleepView && sleepView.overnight_hrv_ms == null && latestHrv?.value != null) {
+    // Prefer same-day HRV when available; otherwise use the latest Garmin overnight HRV.
+    const sleepDay = String(sleepView.sleep_day ?? "").slice(0, 10);
+    const hrvDay = String(latestHrv.measured_at ?? "").slice(0, 10);
+    if (!sleepDay || !hrvDay || sleepDay === hrvDay) {
+      sleepView.overnight_hrv_ms = Number(latestHrv.value);
+    }
+  }
+
+  const dailyView = daily ? { ...(daily as Record<string, unknown>) } : null;
+  if (dailyView) {
+    const meta = dailyView.payload_meta && typeof dailyView.payload_meta === "object"
+      ? dailyView.payload_meta as Record<string, unknown>
+      : {};
+    const current = dailyView.body_battery_current
+      ?? meta.bodyBatteryCurrent
+      ?? dailyView.body_battery_highest
+      ?? null;
+    dailyView.body_battery_current = current;
+    // Keep legacy field for older UI, but prefer current when highest is the only stored value.
+    if (dailyView.body_battery_highest == null && current != null) {
+      dailyView.body_battery_highest = current;
+    }
+  }
+
   return {
     connection: {
       status: (connection.status as GarminConnectionView["status"]) ?? "disconnected",
@@ -134,8 +171,8 @@ export async function loadGarminSnapshot(
       capabilities: (connection.capabilities as ProviderCapabilities) ?? GARMIN_DEFAULT_CAPABILITIES,
       connectedAt: connection.connected_at,
     },
-    daily: daily as Record<string, unknown> | null,
-    sleep: sleep as Record<string, unknown> | null,
+    daily: dailyView,
+    sleep: sleepView,
     recentActivities,
     readinessAssessment: readiness as Record<string, unknown> | null,
     deviceName,

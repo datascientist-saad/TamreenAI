@@ -3,7 +3,7 @@
  * Do not blindly sum incompatible provider TSS / strain / load scores.
  */
 
-export type SportLoadKind = "running" | "cycling" | "swimming" | "strength" | "other";
+export type SportLoadKind = "running" | "cycling" | "swimming" | "strength" | "walking" | "other";
 
 export interface SessionLoadInput {
   sport: SportLoadKind;
@@ -107,6 +107,13 @@ export function sessionDimensionalLoad(session: SessionLoadInput): DimensionalLo
     cardiovascular += (session.distanceM / 1000) * 8 * (hrInt ?? 0.7);
     sources.push("running_distance");
     if (session.elevationGainM) mechanicalImpact += session.elevationGainM / 20;
+  }
+
+  // Walking — light cardio / mechanical load (not treated as running impact)
+  if (session.sport === "walking" && session.distanceM != null) {
+    cardiovascular += (session.distanceM / 1000) * 4 * (hrInt ?? 0.5);
+    mechanicalImpact += (session.distanceM / 1000) * 3;
+    sources.push("walking_distance");
   }
 
   // Swimming volume

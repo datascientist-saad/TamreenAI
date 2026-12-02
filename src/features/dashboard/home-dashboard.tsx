@@ -638,8 +638,9 @@ function buildBodySignals(
     });
   }
 
-  if (daily?.body_battery_highest != null) {
-    signals.push({ label: "Battery", value: String(Math.round(Number(daily.body_battery_highest))), href: "/health/metrics/body_battery" });
+  const bodyBattery = daily?.body_battery_current ?? daily?.body_battery_highest;
+  if (bodyBattery != null) {
+    signals.push({ label: "Battery", value: String(Math.round(Number(bodyBattery))), href: "/health/metrics/body_battery" });
   }
 
   if (daily?.stress_avg != null) {

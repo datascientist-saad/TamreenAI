@@ -17,7 +17,7 @@ import { GARMIN_DEFAULT_CAPABILITIES } from "./garmin/capabilities";
 
 export interface NormalizedActivity {
   provider: string;
-  sport: "running" | "cycling" | "swimming" | "strength" | "other";
+  sport: "running" | "cycling" | "swimming" | "strength" | "walking" | "other";
   startedAt: string;
   durationSeconds: number;
   distanceM: number | null;
