@@ -3,7 +3,12 @@
 import Link from "next/link";
 import { useSyncExternalStore } from "react";
 import { Play } from "lucide-react";
-import { activeWorkoutHref, clearActiveWorkout, readActiveWorkout, type ActiveWorkoutDraft } from "@/lib/active-workout";
+import {
+  activeWorkoutHref,
+  clearActiveWorkout,
+  getActiveWorkoutServerSnapshot,
+  getActiveWorkoutSnapshot,
+} from "@/lib/active-workout";
 
 function subscribe(onStoreChange: () => void) {
   window.addEventListener("storage", onStoreChange);
@@ -14,17 +19,8 @@ function subscribe(onStoreChange: () => void) {
   };
 }
 
-function getSnapshot(): ActiveWorkoutDraft | null {
-  const draft = readActiveWorkout();
-  return draft && draft.sets.length > 0 ? draft : null;
-}
-
-function getServerSnapshot(): ActiveWorkoutDraft | null {
-  return null;
-}
-
 export function ResumeWorkoutBanner({ className }: { className?: string }) {
-  const draft = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const draft = useSyncExternalStore(subscribe, getActiveWorkoutSnapshot, getActiveWorkoutServerSnapshot);
 
   if (!draft) return null;
 
@@ -57,6 +53,6 @@ export function ResumeWorkoutBanner({ className }: { className?: string }) {
 }
 
 export function useActiveWorkoutId(): string | null {
-  const draft = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const draft = useSyncExternalStore(subscribe, getActiveWorkoutSnapshot, getActiveWorkoutServerSnapshot);
   return draft?.workoutId ?? null;
 }

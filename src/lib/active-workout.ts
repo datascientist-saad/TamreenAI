@@ -22,15 +22,32 @@ export type ActiveWorkoutDraft = {
   updatedAt: string;
 };
 
+/** Cached parse so useSyncExternalStore getSnapshot stays referentially stable. */
+let cachedRaw: string | null | undefined;
+let cachedDraft: ActiveWorkoutDraft | null = null;
+
+function invalidateCache() {
+  cachedRaw = undefined;
+  cachedDraft = null;
+}
+
+function cacheDraft(raw: string | null, draft: ActiveWorkoutDraft | null) {
+  cachedRaw = raw;
+  cachedDraft = draft;
+  return draft;
+}
+
 export function readActiveWorkout(): ActiveWorkoutDraft | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
+    if (raw === cachedRaw) return cachedDraft;
+    if (!raw) return cacheDraft(null, null);
     const parsed = JSON.parse(raw) as ActiveWorkoutDraft;
-    if (!parsed?.workoutId || !Array.isArray(parsed.sets)) return null;
-    return parsed;
+    if (!parsed?.workoutId || !Array.isArray(parsed.sets)) return cacheDraft(raw, null);
+    return cacheDraft(raw, parsed);
   } catch {
+    invalidateCache();
     return null;
   }
 }
@@ -38,9 +55,13 @@ export function readActiveWorkout(): ActiveWorkoutDraft | null {
 export function writeActiveWorkout(draft: ActiveWorkoutDraft): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...draft, updatedAt: new Date().toISOString() }));
+    const next: ActiveWorkoutDraft = { ...draft, updatedAt: new Date().toISOString() };
+    const raw = JSON.stringify(next);
+    window.localStorage.setItem(STORAGE_KEY, raw);
+    cacheDraft(raw, next);
   } catch {
     // Ignore quota / private mode failures.
+    invalidateCache();
   }
 }
 
@@ -49,17 +70,34 @@ export function clearActiveWorkout(workoutId?: string): void {
   try {
     if (!workoutId) {
       window.localStorage.removeItem(STORAGE_KEY);
+      invalidateCache();
       return;
     }
     const current = readActiveWorkout();
     if (!current || current.workoutId === workoutId) {
       window.localStorage.removeItem(STORAGE_KEY);
+      invalidateCache();
     }
   } catch {
-    // ignore
+    invalidateCache();
   }
+}
+
+/** Snapshot for useSyncExternalStore — same reference until the draft changes. */
+export function getActiveWorkoutSnapshot(): ActiveWorkoutDraft | null {
+  const draft = readActiveWorkout();
+  return draft && draft.sets.length > 0 ? draft : null;
+}
+
+export function getActiveWorkoutServerSnapshot(): ActiveWorkoutDraft | null {
+  return null;
 }
 
 export function activeWorkoutHref(draft: ActiveWorkoutDraft): string {
   return `/train/${draft.workoutId}`;
+}
+
+/** Test helper — clears module cache between cases. */
+export function resetActiveWorkoutCacheForTests() {
+  invalidateCache();
 }
