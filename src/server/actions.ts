@@ -87,6 +87,9 @@ function refreshProfile() {
   safeRevalidate("/more");
 }
 
+const frequencyModeSchema = z.enum(["fixed", "flexible", "adaptive"]);
+const experienceSchema = z.enum(["beginner", "intermediate", "advanced", "elite"]);
+
 const onboardingSchema = z.object({
   fullName: z.string().trim().min(1).max(80),
   dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -94,17 +97,28 @@ const onboardingSchema = z.object({
   heightCm: z.number().min(50).max(260),
   weightKg: z.number().min(20).max(400),
   bodyFat: z.number().min(2).max(70).nullable(),
-  experience: z.enum(["beginner", "intermediate", "advanced", "elite"]),
+  experience: experienceSchema,
   sports: z.array(z.enum(sportSlugs)).min(1),
   primaryGoal: z.string().min(1),
   goals: z.array(z.string()).min(1),
   customGoal: z.string().max(160).optional(),
   preferredDays: z.array(z.number().int().min(0).max(6)).min(1),
   minutesPerDay: z.number().int().min(15).max(360),
+  maxSessionMinutes: z.number().int().min(15).max(360).nullable().optional(),
   multipleSessionsPerDay: z.boolean(),
   gymAccess: z.boolean(),
   poolAccess: z.boolean(),
   bikeAccess: z.boolean(),
+  gymAttendancePerWeek: z.number().int().min(0).max(7).nullable().optional(),
+  preferredRestDays: z.array(z.number().int().min(0).max(6)).optional(),
+  sportFrequencies: z.array(z.object({
+    sport: z.string().min(1),
+    sessionsPerWeek: z.number().int().min(0).max(7).nullable(),
+    mode: frequencyModeSchema.default("flexible"),
+    experience: experienceSchema.optional(),
+    preferredDays: z.array(z.number().int().min(0).max(6)).nullable().optional(),
+    strictAvailability: z.boolean().optional(),
+  })).optional(),
   injuries: z.array(z.object({
     status: z.enum(["current", "previous"]),
     bodyArea: z.string().min(1).max(80),
@@ -213,11 +227,14 @@ export async function saveOnboarding(input: z.infer<typeof onboardingSchema>) {
       experience_level: parsed.experience,
       days_available: parsed.preferredDays.length,
       minutes_per_day: parsed.minutesPerDay,
+      max_session_minutes: parsed.maxSessionMinutes ?? null,
       multiple_sessions_per_day: parsed.multipleSessionsPerDay,
       preferred_days: parsed.preferredDays,
+      preferred_rest_days: parsed.preferredRestDays ?? [],
       gym_access: parsed.gymAccess,
       pool_access: parsed.poolAccess,
       bike_access: parsed.bikeAccess,
+      gym_attendance_per_week: parsed.gymAttendancePerWeek ?? null,
       reported_5k_seconds: parsed.benchmarks.fiveKSeconds,
       reported_10k_seconds: parsed.benchmarks.tenKSeconds,
       reported_half_seconds: parsed.benchmarks.halfSeconds,
@@ -235,12 +252,27 @@ export async function saveOnboarding(input: z.infer<typeof onboardingSchema>) {
     (async () => {
       const { error: clearError } = await supabase.from("athlete_sports").delete().eq("user_id", user.id);
       if (clearError) return clearError.message;
-      const { error } = await supabase.from("athlete_sports").insert(parsed.sports.map((slug) => ({
-        user_id: user.id,
-        sport_id: sportId.get(slug),
-        is_primary: slug === parsed.sports[0],
-        experience_level: parsed.experience,
-      })));
+      const frequencyBySport = new Map((parsed.sportFrequencies ?? []).map((row) => [row.sport, row]));
+      const selected = new Set(parsed.sports);
+      const frequencyOnly = (parsed.sportFrequencies ?? [])
+        .map((row) => row.sport)
+        .filter((slug) => sportId.has(slug) && !selected.has(slug as typeof parsed.sports[number]));
+      // Persist expanded triathlon discipline frequencies as athlete_sports rows while keeping selected sports primary.
+      const insertSlugs = [...parsed.sports, ...frequencyOnly.filter((slug) => ["running", "cycling", "swimming"].includes(slug))];
+      const uniqueSlugs = [...new Set(insertSlugs)];
+      const { error } = await supabase.from("athlete_sports").insert(uniqueSlugs.map((slug) => {
+        const frequency = frequencyBySport.get(slug);
+        return {
+          user_id: user.id,
+          sport_id: sportId.get(slug),
+          is_primary: slug === parsed.sports[0],
+          experience_level: frequency?.experience ?? parsed.experience,
+          target_sessions_per_week: frequency?.sessionsPerWeek ?? null,
+          frequency_mode: frequency?.mode ?? "flexible",
+          preferred_days: frequency?.preferredDays ?? null,
+          strict_availability: frequency?.strictAvailability ?? false,
+        };
+      }));
       return error?.message ?? null;
     })(),
     (async () => {
@@ -360,7 +392,7 @@ async function loadPlanningContext(userId: string, supabase: Awaited<ReturnType<
   const [{ data: profile }, { data: athlete }, { data: sports }, { data: goals }, { data: injuries }, { data: eventRows }] = await Promise.all([
     supabase.from("profiles").select("sex").eq("id", userId).single(),
     supabase.from("athlete_profiles").select("*").eq("user_id", userId).single(),
-    supabase.from("athlete_sports").select("sports(slug)").eq("user_id", userId),
+    supabase.from("athlete_sports").select("experience_level, target_sessions_per_week, frequency_mode, preferred_days, strict_availability, sports(slug)").eq("user_id", userId),
     supabase.from("athlete_goals").select("is_primary, custom_label, goals(slug)").eq("user_id", userId),
     supabase.from("injuries").select("body_area, exercises_to_avoid, red_flag, status").eq("user_id", userId),
     supabase
@@ -371,11 +403,40 @@ async function loadPlanningContext(userId: string, supabase: Awaited<ReturnType<
       .order("starts_on")
       .limit(12),
   ]);
-  const sportSlugs = (sports ?? []).flatMap((row) => {
+  const sportRows = (sports ?? []).flatMap((row) => {
     const joined = row.sports as { slug?: string } | { slug?: string }[] | null;
     const slug = Array.isArray(joined) ? joined[0]?.slug : joined?.slug;
-    return slug ? [slug as CatalogSport] : [];
+    if (!slug) return [];
+    const mode = row.frequency_mode === "fixed" || row.frequency_mode === "adaptive" || row.frequency_mode === "flexible"
+      ? row.frequency_mode
+      : "flexible";
+    const experience = row.experience_level === "beginner" || row.experience_level === "intermediate" || row.experience_level === "advanced" || row.experience_level === "elite"
+      ? row.experience_level
+      : undefined;
+    const preferredDays = Array.isArray(row.preferred_days)
+      ? (row.preferred_days as unknown[]).flatMap((day) => {
+        const index = typeof day === "number" ? day : Number(day);
+        return Number.isInteger(index) && index >= 0 && index <= 6 ? [index] : [];
+      })
+      : null;
+    return [{
+      slug: slug as CatalogSport,
+      frequency: {
+        sport: slug,
+        sessionsPerWeek: typeof row.target_sessions_per_week === "number" ? row.target_sessions_per_week : null,
+        mode,
+        preferredDays,
+        strictAvailability: Boolean(row.strict_availability),
+        experience,
+      },
+    }];
   });
+  const hasTriathlon = sportRows.some((row) => row.slug === "triathlon");
+  // Keep triathlon as the selected sport; discipline rows exist only to store frequency prefs.
+  const sportSlugs = (hasTriathlon
+    ? sportRows.filter((row) => row.slug === "triathlon" || !["running", "cycling", "swimming"].includes(row.slug))
+    : sportRows
+  ).map((row) => row.slug);
   const goalRows = (goals ?? []).map((row) => {
     const joined = row.goals as { slug?: string } | { slug?: string }[] | null;
     const slug = Array.isArray(joined) ? joined[0]?.slug : joined?.slug;
@@ -391,15 +452,25 @@ async function loadPlanningContext(userId: string, supabase: Awaited<ReturnType<
   const { pickAnchorEvent, toPlanningEvents } = await import("@/services/events/multi-event");
   const planningEvents = toPlanningEvents(eventRows ?? [], today);
   const anchor = pickAnchorEvent(planningEvents);
+  const preferredRestDays = Array.isArray(athlete?.preferred_rest_days)
+    ? (athlete.preferred_rest_days as unknown[]).flatMap((day) => {
+      const index = typeof day === "number" ? day : Number(day);
+      return Number.isInteger(index) && index >= 0 && index <= 6 ? [index] : [];
+    })
+    : [];
   const ctx: AthleteContext = {
     startDate: today,
-    sports: sportSlugs,
+    sports: sportSlugs.length ? sportSlugs : sportRows.map((row) => row.slug),
     primaryGoal: primary,
     goals: goalRows.map((goal) => goal.slug),
     experience: athlete?.experience_level ?? "intermediate",
     preferredDays: athlete?.preferred_days ?? [1, 2, 3, 4, 5, 6],
     minutesPerDay: athlete?.minutes_per_day ?? 60,
+    maxSessionMinutes: typeof athlete?.max_session_minutes === "number" ? athlete.max_session_minutes : null,
     multipleSessionsPerDay: athlete?.multiple_sessions_per_day === true,
+    gymAttendancePerWeek: typeof athlete?.gym_attendance_per_week === "number" ? athlete.gym_attendance_per_week : null,
+    sportFrequencies: sportRows.map((row) => row.frequency),
+    preferredRestDays,
     gymAccess: athlete?.gym_access ?? true,
     poolAccess: athlete?.pool_access ?? false,
     bikeAccess: athlete?.bike_access ?? false,

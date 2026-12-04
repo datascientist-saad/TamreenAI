@@ -366,8 +366,8 @@ export async function loadOnboardingDraft(): Promise<OnboardingDraft> {
   const draft = blankOnboardingDraft();
   const [{ data: profile }, { data: athlete }, { data: sports }, { data: goals }, { data: injuries }, { data: events }, { data: prefs }] = await Promise.all([
     supabase.from("profiles").select("full_name, date_of_birth, sex, onboarding_completed").eq("id", user.id).maybeSingle(),
-    supabase.from("athlete_profiles").select("height_cm, weight_kg, body_fat_pct, experience_level, minutes_per_day, preferred_days, multiple_sessions_per_day, gym_access, pool_access, bike_access, reported_5k_seconds, reported_10k_seconds, reported_half_seconds, reported_marathon_seconds, weekly_run_km, ftp_watts, weekly_bike_km, swim_100m_seconds, swim_400m_seconds, weekly_swim_m, squat_kg, bench_kg, deadlift_kg").eq("user_id", user.id).maybeSingle(),
-    supabase.from("athlete_sports").select("is_primary, sports(slug)").eq("user_id", user.id),
+    supabase.from("athlete_profiles").select("height_cm, weight_kg, body_fat_pct, experience_level, minutes_per_day, max_session_minutes, preferred_days, preferred_rest_days, multiple_sessions_per_day, gym_access, pool_access, bike_access, gym_attendance_per_week, reported_5k_seconds, reported_10k_seconds, reported_half_seconds, reported_marathon_seconds, weekly_run_km, ftp_watts, weekly_bike_km, swim_100m_seconds, swim_400m_seconds, weekly_swim_m, squat_kg, bench_kg, deadlift_kg").eq("user_id", user.id).maybeSingle(),
+    supabase.from("athlete_sports").select("is_primary, experience_level, target_sessions_per_week, frequency_mode, preferred_days, strict_availability, sports(slug)").eq("user_id", user.id),
     supabase.from("athlete_goals").select("is_primary, custom_label, goals(slug)").eq("user_id", user.id),
     supabase.from("injuries").select("status, body_area, description, exercises_to_avoid, severity, red_flag").eq("user_id", user.id).eq("status", "current"),
     supabase.from("events").select("id, name, event_type, starts_on, distance_m, goal_time_seconds, description").eq("owner_user_id", user.id).is("deleted_at", null).order("starts_on"),
@@ -376,8 +376,35 @@ export async function loadOnboardingDraft(): Promise<OnboardingDraft> {
   const knownSports = new Set<string>(sportSlugs);
   const sportRows = (sports ?? []).flatMap((row) => {
     const slug = joinedSlug(row.sports);
-    return knownSports.has(slug) ? [{ slug, primary: Boolean(row.is_primary) }] : [];
+    if (!knownSports.has(slug)) return [];
+    const mode = row.frequency_mode === "fixed" || row.frequency_mode === "adaptive" || row.frequency_mode === "flexible"
+      ? row.frequency_mode
+      : "flexible";
+    const sportExperience = row.experience_level === "beginner" || row.experience_level === "intermediate" || row.experience_level === "advanced" || row.experience_level === "elite"
+      ? row.experience_level
+      : "intermediate";
+    const preferredDays = (Array.isArray(row.preferred_days) ? row.preferred_days as unknown[] : []).flatMap((day) => {
+      const index = typeof day === "number" ? day : Number(day);
+      return Number.isInteger(index) && index >= 0 && index <= 6 ? [index] : [];
+    });
+    return [{
+      slug,
+      primary: Boolean(row.is_primary),
+      frequency: {
+        sport: slug,
+        sessionsPerWeek: numberValue(row.target_sessions_per_week),
+        mode,
+        experience: sportExperience,
+        preferredDays: preferredDays.length ? preferredDays : null,
+        strictAvailability: Boolean(row.strict_availability),
+      },
+    }];
   }).sort((a, b) => Number(b.primary) - Number(a.primary));
+  const hasTriathlon = sportRows.some((row) => row.slug === "triathlon");
+  const selectedSports = (hasTriathlon
+    ? sportRows.filter((row) => row.slug === "triathlon" || !["running", "cycling", "swimming"].includes(row.slug))
+    : sportRows
+  ).map((row) => row.slug as SportSlug);
   const knownGoals = new Set<string>(goalOptions.map(([slug]) => slug));
   const goalRows = (goals ?? []).flatMap((row) => {
     const slug = joinedSlug(row.goals);
@@ -403,6 +430,10 @@ export async function loadOnboardingDraft(): Promise<OnboardingDraft> {
     const index = typeof day === "number" ? day : Number(day);
     return Number.isInteger(index) && index >= 0 && index <= 6 ? [index] : [];
   });
+  const preferredRest = (Array.isArray(athlete?.preferred_rest_days) ? athlete.preferred_rest_days as unknown[] : draft.preferredRestDays).flatMap((day) => {
+    const index = typeof day === "number" ? day : Number(day);
+    return Number.isInteger(index) && index >= 0 && index <= 6 ? [index] : [];
+  });
   return {
     completed: profile?.onboarding_completed === true,
     fullName: textValue(profile?.full_name),
@@ -412,16 +443,20 @@ export async function loadOnboardingDraft(): Promise<OnboardingDraft> {
     weightKg: numberText(athlete?.weight_kg),
     bodyFat: numberText(athlete?.body_fat_pct),
     experience,
-    sports: sportRows.map((sport) => sport.slug as SportSlug),
+    sports: selectedSports,
     primaryGoal,
     goals: goalRows.map((goal) => goal.slug),
     customGoal: goalRows.find((goal) => goal.slug === "custom")?.custom ?? goalRows.find((goal) => goal.custom)?.custom ?? "",
     preferredDays: preferred.length ? [...new Set(preferred)].sort((a, b) => a - b) : [],
     minutesPerDay: numberText(athlete?.minutes_per_day) || draft.minutesPerDay,
+    maxSessionMinutes: numberText(athlete?.max_session_minutes),
     multipleSessionsPerDay: typeof athlete?.multiple_sessions_per_day === "boolean" ? athlete.multiple_sessions_per_day : null,
     gymAccess: athlete?.gym_access ?? draft.gymAccess,
     poolAccess: athlete?.pool_access ?? draft.poolAccess,
     bikeAccess: athlete?.bike_access ?? draft.bikeAccess,
+    gymAttendancePerWeek: numberValue(athlete?.gym_attendance_per_week),
+    sportFrequencies: sportRows.map((row) => row.frequency),
+    preferredRestDays: preferredRest.length ? [...new Set(preferredRest)].sort((a, b) => a - b) : [],
     injuryArea: current.map((injury) => injury.body_area).filter(Boolean).join(", "),
     injuryNote: current.map((injury) => textValue(injury.description)).filter(Boolean).join("\n"),
     avoid: [...new Set(current.flatMap((injury) => injury.exercises_to_avoid ?? []))].join(", "),

@@ -1,3 +1,12 @@
+export type SportFrequencyDraft = {
+  sport: string;
+  sessionsPerWeek: number | null;
+  mode: "fixed" | "flexible" | "adaptive";
+  experience: "beginner" | "intermediate" | "advanced" | "elite";
+  preferredDays: number[] | null;
+  strictAvailability: boolean;
+};
+
 export type OnboardingDraft = {
   completed: boolean;
   fullName: string;
@@ -13,10 +22,14 @@ export type OnboardingDraft = {
   customGoal: string;
   preferredDays: number[];
   minutesPerDay: string;
+  maxSessionMinutes: string;
   multipleSessionsPerDay: boolean | null;
   gymAccess: boolean;
   poolAccess: boolean;
   bikeAccess: boolean;
+  gymAttendancePerWeek: number | null;
+  sportFrequencies: SportFrequencyDraft[];
+  preferredRestDays: number[];
   injuryArea: string;
   injuryNote: string;
   avoid: string;
@@ -71,10 +84,14 @@ export function blankOnboardingDraft(): OnboardingDraft {
     customGoal: "",
     preferredDays: [1, 2, 3, 4, 5, 6],
     minutesPerDay: "60",
+    maxSessionMinutes: "",
     multipleSessionsPerDay: null,
     gymAccess: true,
     poolAccess: false,
     bikeAccess: false,
+    gymAttendancePerWeek: null,
+    sportFrequencies: [],
+    preferredRestDays: [],
     injuryArea: "",
     injuryNote: "",
     avoid: "",
