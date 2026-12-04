@@ -7,6 +7,13 @@
  */
 
 import { applyEventDaysToSessions, scaleSessionsForTaper } from "@/services/events/adaptation";
+import { findCrossSportConflicts, mergeConflictFindings } from "@/services/training/cross-sport";
+import {
+  gymStimulusForSlot,
+  resolveSportQuotas,
+  targetCountForSport,
+  type SportFrequencyPreference,
+} from "@/services/training/frequency";
 
 export const SEVERE_SYMPTOMS = [
   "chest_pain",
@@ -74,6 +81,15 @@ export type PlanningEventRef = {
   sports?: Array<"running" | "cycling" | "swimming" | "strength">;
 };
 
+export interface SportFrequencyContext {
+  sport: string;
+  sessionsPerWeek: number | null;
+  mode: "fixed" | "flexible" | "adaptive";
+  preferredDays?: number[] | null;
+  strictAvailability?: boolean;
+  experience?: Experience;
+}
+
 export interface AthleteContext {
   startDate: string;
   sports: CatalogSport[];
@@ -82,8 +98,15 @@ export interface AthleteContext {
   experience: Experience;
   preferredDays: number[];
   minutesPerDay: number;
+  /** Optional per-session duration cap; falls back to minutesPerDay. */
+  maxSessionMinutes?: number | null;
   /** True when the athlete agreed that some days can hold two workouts. */
   multipleSessionsPerDay?: boolean;
+  /** Shared gym attendance when strength and/or bodybuilding are selected. */
+  gymAttendancePerWeek?: number | null;
+  /** Sport-specific frequency preferences. Missing prefs preserve legacy scheduling. */
+  sportFrequencies?: SportFrequencyContext[];
+  preferredRestDays?: number[];
   gymAccess: boolean;
   poolAccess: boolean;
   bikeAccess: boolean;
@@ -797,6 +820,85 @@ function extraRank(item: Template): number {
   return 3;
 }
 
+function frequencyPrefsFromContext(ctx: AthleteContext): SportFrequencyPreference[] {
+  return (ctx.sportFrequencies ?? []).map((row) => ({
+    sport: row.sport,
+    sessionsPerWeek: row.sessionsPerWeek,
+    mode: row.mode,
+    preferredDays: row.preferredDays,
+    strictAvailability: row.strictAvailability,
+    experience: row.experience,
+  }));
+}
+
+function applyFrequencyCaps(ctx: AthleteContext, picked: Template[], weekIndex: number): Template[] {
+  const prefs = frequencyPrefsFromContext(ctx);
+  if (!prefs.some((row) => row.sessionsPerWeek != null)) return picked;
+  const quotas = resolveSportQuotas({
+    sports: ctx.sports,
+    preferences: prefs,
+    availableDays: ctx.preferredDays,
+    multipleSessionsPerDay: Boolean(ctx.multipleSessionsPerDay),
+    gymAttendancePerWeek: ctx.gymAttendancePerWeek,
+  });
+  const counts = new Map<string, number>();
+  const out: Template[] = [];
+  let gymSlot = 0;
+  for (const item of picked) {
+    const sportKey = item.sport === "brick" ? "running" : item.sport;
+    const target = targetCountForSport(quotas, sportKey, weekIndex);
+    // Also honour shared gym attendance for strength/bodybuilding.
+    const gymTarget = GYM_SPORTS_SET.has(item.sport) && ctx.gymAttendancePerWeek != null
+      ? ctx.gymAttendancePerWeek
+      : null;
+    if (gymTarget != null && GYM_SPORTS_SET.has(item.sport)) {
+      const gymCount = out.filter((row) => GYM_SPORTS_SET.has(row.sport)).length;
+      if (gymCount >= gymTarget) continue;
+      const stimulus = gymStimulusForSlot(gymSlot, gymTarget);
+      gymSlot += 1;
+      if (stimulus === "mobility" || stimulus === "recovery") {
+        out.push({
+          ...item,
+          sport: stimulus === "mobility" ? "mobility" : "recovery",
+          title: stimulus === "mobility" ? "Gym mobility" : "Active recovery",
+          objective: "Gym attendance with recovery stimulus — not additional heavy resistance load",
+          intensity: "recovery",
+          importance: "optional",
+          lowerBody: false,
+          quality: false,
+          recoveryHours: 12,
+          why: "High gym attendance mixes mobility and recovery so daily visits do not become seven maximal lifting days.",
+          strengthLower: false,
+        });
+        continue;
+      }
+      if (stimulus === "stability" && item.sport === "bodybuilding") {
+        out.push({
+          ...item,
+          title: "Core and stability",
+          objective: "Stability and injury-risk reduction inside the gym attendance budget",
+          intensity: "easy",
+          importance: "supporting",
+          lowerBody: false,
+          why: "Stability work counts toward gym attendance without stacking heavy muscular stimulus.",
+        });
+        continue;
+      }
+    }
+    if (target == null) {
+      out.push(item);
+      continue;
+    }
+    const used = counts.get(sportKey) ?? 0;
+    if (used >= target) continue;
+    counts.set(sportKey, used + 1);
+    out.push(item);
+  }
+  return out;
+}
+
+const GYM_SPORTS_SET = new Set(["strength", "bodybuilding"]);
+
 function pickWeekTemplates(ctx: AthleteContext, items: Template[], weekIndex: number): Template[] {
   const marked = markRequired(ctx, items);
   const days = trainingDayCount(ctx);
@@ -835,7 +937,47 @@ function pickWeekTemplates(ctx: AthleteContext, items: Template[], weekIndex: nu
       picked.splice(runs > 1 ? longIndex : brickIndex, 1);
     }
   }
-  return picked;
+  // When the athlete set sport frequencies, trim/expand toward those targets.
+  // Missing preferences keep the legacy picked set unchanged.
+  return applyFrequencyCaps(ctx, expandTowardFrequencyTargets(ctx, picked, marked, weekIndex), weekIndex);
+}
+
+function expandTowardFrequencyTargets(
+  ctx: AthleteContext,
+  picked: Template[],
+  marked: Template[],
+  weekIndex: number,
+): Template[] {
+  const prefs = frequencyPrefsFromContext(ctx);
+  if (!prefs.some((row) => row.sessionsPerWeek != null)) return picked;
+  const quotas = resolveSportQuotas({
+    sports: ctx.sports,
+    preferences: prefs,
+    availableDays: ctx.preferredDays,
+    multipleSessionsPerDay: Boolean(ctx.multipleSessionsPerDay),
+    gymAttendancePerWeek: ctx.gymAttendancePerWeek,
+  });
+  const days = trainingDayCount(ctx);
+  const hardCap = allowsTwoSessions(ctx) ? days * 2 : days;
+  const next = [...picked];
+  for (const quota of quotas) {
+    if (quota.targetSessions == null) continue;
+    const target = targetCountForSport(quotas, quota.sport, weekIndex) ?? quota.targetSessions;
+    const sportKey = quota.sport;
+    let count = next.filter((item) => (item.sport === "brick" ? "running" : item.sport) === sportKey).length;
+    if (GYM_SPORTS_SET.has(sportKey) && ctx.gymAttendancePerWeek != null) {
+      // Gym sports are filled via shared attendance in applyFrequencyCaps.
+      continue;
+    }
+    while (count < target && next.length < hardCap) {
+      const donor = marked.find((item) => item.sport === sportKey && !next.includes(item))
+        ?? marked.find((item) => item.sport === sportKey);
+      if (!donor) break;
+      next.push({ ...donor, required: false, importance: "supporting" });
+      count += 1;
+    }
+  }
+  return next;
 }
 
 function partnerScore(session: PlannedSession): number {
@@ -1576,7 +1718,8 @@ export function findConflicts(sessions: PlannedSession[]): ConflictFinding[] {
       }
     }
   }
-  return findings;
+  // Muscle-group and cross-methodology overlap (strength ↔ bodybuilding ↔ endurance).
+  return mergeConflictFindings(findings, findCrossSportConflicts(sessions));
 }
 
 export interface OptimizeViolation {
