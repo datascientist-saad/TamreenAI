@@ -21,6 +21,7 @@ import {
   strengthFocus,
   strengthScore,
   swimmingScore,
+  weekday,
   type AthleteContext,
   type PlannedSession,
 } from "./engine";
@@ -721,6 +722,34 @@ test("gym attendance preference distributes mixed stimuli instead of seven heavy
   );
   assert.ok(gymLike.length <= 7);
   assert.ok(gymLike.some((session) => session.sport === "mobility" || session.sport === "recovery" || /mobility|recovery|stability/i.test(session.title)));
+});
+
+test("fixed sport days place running on the athlete-selected weekdays", () => {
+  const plan = buildPlan({
+    ...athlete,
+    sports: ["running", "strength"],
+    primaryGoal: "improve_5k",
+    goals: ["improve_5k"],
+    eventDate: null,
+    eventName: null,
+    preferredDays: [0, 1, 2, 3, 4, 5],
+    multipleSessionsPerDay: true,
+    sportFrequencies: [
+      {
+        sport: "running",
+        sessionsPerWeek: 3,
+        mode: "fixed",
+        preferredDays: [0, 2, 5],
+        strictAvailability: true,
+      },
+      { sport: "strength", sessionsPerWeek: 2, mode: "flexible" },
+    ],
+  });
+  const week = plan.sessions.filter((session) => session.date >= "2026-10-05" && session.date <= "2026-10-11" && session.sport === "running");
+  assert.ok(week.length >= 1);
+  for (const session of week) {
+    assert.ok([0, 2, 5].includes(weekday(session.date)), `expected Sun/Tue/Fri, got ${session.date}`);
+  }
 });
 
 test("missing frequency preferences preserve legacy scheduling behaviour", () => {

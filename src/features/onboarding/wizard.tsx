@@ -150,6 +150,25 @@ export function OnboardingWizard({
     });
   }
 
+  function toggleSportDay(sport: string, day: number) {
+    const row = sportFrequencies.find((item) => item.sport === sport) ?? defaultFrequencyRow(sport, draft.experience);
+    const current = row.preferredDays ?? [];
+    const on = current.includes(day);
+    const nextDays = on ? current.filter((item) => item !== day) : [...current, day].sort((a, b) => a - b);
+    const cleared = nextDays.length === 0;
+    updateFrequency(sport, {
+      preferredDays: cleared ? null : nextDays,
+      strictAvailability: !cleared,
+      mode: cleared ? row.mode : "fixed",
+      sessionsPerWeek: cleared
+        ? row.sessionsPerWeek
+        : (row.sessionsPerWeek == null || row.sessionsPerWeek === current.length ? nextDays.length : row.sessionsPerWeek),
+    });
+    if (!on) {
+      setPreferred((previous) => (previous.includes(day) ? previous : [...previous, day].sort((a, b) => a - b)));
+    }
+  }
+
   function currentFrequencyConflicts(multipleSessions: boolean): FrequencyConflict[] {
     return validateFrequencyPlan({
       sports: sportsPicked,
@@ -223,6 +242,17 @@ export function OnboardingWizard({
           return;
         }
         if (step === 5) {
+          const pinnedOutside = sportFrequencies.flatMap((row) => {
+            const days = row.preferredDays ?? [];
+            const missing = days.filter((day) => !preferred.includes(day));
+            if (!missing.length) return [];
+            const label = sportLabels[row.sport as SportSlug] ?? row.sport;
+            return [`${label} needs ${missing.map((day) => dayLong[day]).join(", ")}`];
+          });
+          if (pinnedOutside.length) {
+            setError(`Keep the pinned sport days available to train: ${pinnedOutside.join("; ")}.`);
+            return;
+          }
           const minutes = numberOrNull(text("minutes"));
           if (minutes == null || minutes < 15 || minutes > 360) {
             setError("Enter the minutes you can train, from 15 to 360.");
@@ -245,6 +275,19 @@ export function OnboardingWizard({
       if (preferred.length === 0) {
         setError("Choose at least one day you can train.");
         setPending(false);
+        return;
+      }
+      const pinnedOutside = sportFrequencies.flatMap((row) => {
+        const days = row.preferredDays ?? [];
+        const missing = days.filter((day) => !preferred.includes(day));
+        if (!missing.length) return [];
+        const label = sportLabels[row.sport as SportSlug] ?? row.sport;
+        return [`${label} needs ${missing.map((day) => dayLong[day]).join(", ")}`];
+      });
+      if (pinnedOutside.length) {
+        setError(`Keep the pinned sport days available to train: ${pinnedOutside.join("; ")}.`);
+        setPending(false);
+        setStep(5);
         return;
       }
       if (sportsPicked.length === 0) {
@@ -558,6 +601,35 @@ export function OnboardingWizard({
                     </select>
                   </label>
                 )}
+                <div className="grid gap-2">
+                  <p className="text-sm font-semibold">Fixed days (optional)</p>
+                  <p className="text-sm text-muted">Pin this sport to specific weekdays — for example running on Sunday, Tuesday, and Friday.</p>
+                  <div className="grid grid-cols-7 gap-1.5" role="group" aria-label={`${label} fixed days`}>
+                    {dayShort.map((dayLabel, index) => {
+                      const days = row.preferredDays ?? [];
+                      const on = days.includes(index);
+                      return (
+                        <button
+                          key={`${sport}-${dayLabel}`}
+                          type="button"
+                          aria-pressed={on}
+                          aria-label={`${label} on ${dayLong[index]}, ${on ? "selected" : "not selected"}`}
+                          className={`grid min-h-12 place-items-center rounded-xl border-2 px-1 text-center text-xs font-extrabold ${on ? "border-maroon-deep bg-maroon-deep text-white" : "border-dashed border-line bg-background text-muted"}`}
+                          onClick={() => toggleSportDay(sport, index)}
+                        >
+                          {dayLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(row.preferredDays?.length ?? 0) > 0 ? (
+                    <p className="text-xs font-semibold text-muted" aria-live="polite">
+                      {label} locked to {row.preferredDays!.map((day) => dayLong[day]).join(", ")}.
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted">Leave empty to let Tamreen place {label.toLowerCase()} across your available days.</p>
+                  )}
+                </div>
                 {showAdvancedFrequency ? (
                   <label>Scheduling mode
                     <select

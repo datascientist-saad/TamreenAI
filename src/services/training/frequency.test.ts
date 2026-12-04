@@ -74,6 +74,22 @@ test("daily gym attendance mixes stimuli instead of only heavy lifting", () => {
   assert.ok(stimuli.includes("hypertrophy"));
 });
 
+test("strict preferred days block when frequency cannot fit", () => {
+  const conflicts = validateFrequencyPlan({
+    sports: ["running"],
+    preferences: [{
+      sport: "running",
+      sessionsPerWeek: 4,
+      mode: "fixed",
+      preferredDays: [0, 2, 5],
+      strictAvailability: true,
+    }],
+    availableDays: [0, 1, 2, 3, 4, 5],
+    multipleSessionsPerDay: false,
+  });
+  assert.ok(conflicts.some((row) => row.code === "strict_days_running"));
+});
+
 test("targetCountForSport returns null for adaptive or missing prefs", () => {
   const quotas = resolveSportQuotas({
     sports: ["running"],
