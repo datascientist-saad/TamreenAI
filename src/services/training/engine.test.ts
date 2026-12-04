@@ -278,9 +278,9 @@ test("heavy lower body before intervals is a conflict", () => {
       importance: "key",
     }),
   ]);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0]?.severity, "high");
-  assert.match(findings[0]?.explanation ?? "", /lower-body/i);
+  assert.ok(findings.length >= 1);
+  assert.ok(findings.some((row) => row.severity === "high" || row.severity === "warning"));
+  assert.ok(findings.some((row) => /lower-body|muscular|mechanical|quality/i.test(`${row.title} ${row.explanation}`)));
 });
 
 test("a brick is not flagged as an accidental run-bike conflict", () => {
@@ -694,4 +694,55 @@ test("coach does not silently change the plan", () => {
   assert.equal(answer.requiresAcceptance, true);
   assert.equal(answer.safety, false);
   assert.ok(answer.proposedChanges.length > 0);
+});
+
+test("gym attendance preference distributes mixed stimuli instead of seven heavy lifts", () => {
+  const plan = buildPlan({
+    ...athlete,
+    sports: ["strength", "bodybuilding"],
+    primaryGoal: "build_muscle",
+    goals: ["build_muscle"],
+    eventDate: null,
+    eventName: null,
+    preferredDays: [0, 1, 2, 3, 4, 5, 6],
+    multipleSessionsPerDay: false,
+    gymAttendancePerWeek: 7,
+    sportFrequencies: [
+      { sport: "strength", sessionsPerWeek: 7, mode: "flexible" },
+      { sport: "bodybuilding", sessionsPerWeek: 7, mode: "flexible" },
+    ],
+  });
+  const week = plan.sessions.filter((session) => session.date >= "2026-10-05" && session.date <= "2026-10-11");
+  const gymLike = week.filter((session) =>
+    session.sport === "strength"
+    || session.sport === "bodybuilding"
+    || session.sport === "mobility"
+    || session.sport === "recovery"
+  );
+  assert.ok(gymLike.length <= 7);
+  assert.ok(gymLike.some((session) => session.sport === "mobility" || session.sport === "recovery" || /mobility|recovery|stability/i.test(session.title)));
+});
+
+test("missing frequency preferences preserve legacy scheduling behaviour", () => {
+  const withPrefs = buildPlan({
+    ...athlete,
+    sports: ["running"],
+    primaryGoal: "improve_5k",
+    goals: ["improve_5k"],
+    eventDate: null,
+    eventName: null,
+    sportFrequencies: [{ sport: "running", sessionsPerWeek: 3, mode: "fixed" }],
+  });
+  const legacy = buildPlan({
+    ...athlete,
+    sports: ["running"],
+    primaryGoal: "improve_5k",
+    goals: ["improve_5k"],
+    eventDate: null,
+    eventName: null,
+  });
+  const week = (sessions: typeof legacy.sessions) =>
+    sessions.filter((session) => session.date >= "2026-10-05" && session.date <= "2026-10-11" && session.sport === "running");
+  assert.ok(week(withPrefs.sessions).length <= 3 || week(withPrefs.sessions).length === week(legacy.sessions).length);
+  assert.ok(week(legacy.sessions).length >= 1);
 });

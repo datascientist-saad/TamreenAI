@@ -4,6 +4,7 @@ import { Camera } from "lucide-react";
 import { BackLink } from "@/components/back-link";
 import { PageFrame } from "@/components/page";
 import { SportIcon } from "@/components/ui/sport-icon";
+import { RunForm, RideForm, SwimForm } from "@/features/endurance/log-forms";
 import { StrengthLogger, type LoggerExercise } from "@/features/strength/logger";
 import { sanitizeReturnTo } from "@/lib/navigation";
 import { formatDuration, intensityLabel, sportLabel, todayInTimeZone } from "@/lib/utils";
@@ -11,23 +12,25 @@ import { GarminExportButton } from "@/features/garmin/export-button";
 import { requireUser } from "@/server/guard";
 import { liveSlugForLibrary } from "@/services/live/catalog";
 import { garminServerConfig } from "@/services/wearables/garmin/config";
+import type { ExperienceTier } from "@/services/training/logging-disclosure";
 
 export default async function TrainPage({
   params,
   searchParams,
 }: {
   params: Promise<{ workoutId: string }>;
-  searchParams: Promise<{ from?: string }>;
+  searchParams: Promise<{ from?: string; mode?: string }>;
 }) {
   const { workoutId } = await params;
-  const { from } = await searchParams;
+  const { from, mode: rawMode } = await searchParams;
+  const mode = rawMode === "log" || rawMode === "finish" || rawMode === "start" ? rawMode : "start";
   const returnTo = sanitizeReturnTo(from);
   const { supabase, user } = await requireUser();
   const garminConfig = garminServerConfig();
-  const [{ data: workout }, { data: settings }, { data: history }, { data: athlete }, { data: garminConnection }, { data: workoutExport }] = await Promise.all([
+  const [{ data: workout }, { data: settings }, { data: history }, { data: athlete }, { data: sportRows }, { data: garminConnection }, { data: workoutExport }] = await Promise.all([
     supabase
       .from("workouts")
-      .select("id, scheduled_date, sport, title, objective, duration_min, intensity, why_text, status, workout_exercises(exercise_id, sort_order, set_count, reps, why_text, notes, exercise_library(name, slug, live_supported))")
+      .select("id, scheduled_date, sport, title, objective, duration_min, intensity, why_text, status, structure, workout_exercises(exercise_id, sort_order, set_count, reps, prescribed_load, why_text, notes, exercise_library(name, slug, live_supported))")
       .eq("id", workoutId)
       .eq("user_id", user.id)
       .maybeSingle(),
@@ -39,7 +42,8 @@ export default async function TrainPage({
       .eq("sport", "strength")
       .order("started_at", { ascending: false })
       .limit(12),
-    supabase.from("athlete_profiles").select("timezone").eq("user_id", user.id).maybeSingle(),
+    supabase.from("athlete_profiles").select("timezone, experience_level").eq("user_id", user.id).maybeSingle(),
+    supabase.from("athlete_sports").select("experience_level, logging_detail, sports(slug)").eq("user_id", user.id),
     supabase.from("wearable_connections").select("status").eq("user_id", user.id).eq("provider", "garmin").maybeSingle(),
     supabase.from("workout_exports").select("status").eq("user_id", user.id).eq("workout_id", workoutId).eq("provider", "garmin").maybeSingle(),
   ]);
@@ -55,6 +59,7 @@ export default async function TrainPage({
   const exercises: LoggerExercise[] = (workout.workout_exercises ?? []).map((row) => {
     const library = Array.isArray(row.exercise_library) ? row.exercise_library[0] : row.exercise_library;
     const name = library?.name || row.notes?.trim() || "Exercise";
+    const prescribed = row.prescribed_load ? Number.parseFloat(String(row.prescribed_load)) : null;
     return {
       id: row.exercise_id,
       name,
@@ -62,9 +67,23 @@ export default async function TrainPage({
       reps: row.reps,
       why: row.why_text,
       last: last.get(name) ?? null,
+      prescribedWeightKg: Number.isFinite(prescribed) ? prescribed : null,
     };
   });
   const strength = workout.sport === "strength" || workout.sport === "bodybuilding";
+  const sportExperience = (sportRows ?? []).find((row) => {
+    const joined = row.sports as { slug?: string } | { slug?: string }[] | null;
+    const slug = Array.isArray(joined) ? joined[0]?.slug : joined?.slug;
+    return slug === workout.sport || (workout.sport === "brick" && slug === "running");
+  });
+  const experience = (sportExperience?.experience_level
+    ?? athlete?.experience_level
+    ?? "intermediate") as ExperienceTier;
+  const detailOverride = sportExperience?.logging_detail === "essential"
+    || sportExperience?.logging_detail === "standard"
+    || sportExperience?.logging_detail === "advanced"
+    ? sportExperience.logging_detail
+    : null;
   const cameras = workout.scheduled_date === today
     ? (workout.workout_exercises ?? []).flatMap((row) => {
       const library = Array.isArray(row.exercise_library) ? row.exercise_library[0] : row.exercise_library;
@@ -73,6 +92,8 @@ export default async function TrainPage({
       return [{ slug, name: library?.name || row.notes?.trim() || "Exercise" }];
     })
     : [];
+  const structure = (workout.structure ?? {}) as Record<string, unknown>;
+  const prescribedDistanceM = typeof structure.distanceM === "number" ? structure.distanceM : null;
 
   return (
     <PageFrame
@@ -104,7 +125,44 @@ export default async function TrainPage({
           title={workout.title}
           exercises={exercises.length ? exercises : [{ id: null, name: workout.title, sets: 3, reps: "5", why: workout.why_text, last: last.get(workout.title) ?? null }]}
           weightUnit={settings?.weight_unit === "lb" ? "lb" : "kg"}
+          mode={mode}
+          experience={experience}
+          detailOverride={detailOverride}
         />
+      ) : mode === "log" || mode === "finish" ? (
+        <div className="grid gap-3">
+          {workout.sport === "running" || workout.sport === "brick" ? (
+            <RunForm
+              workoutId={workout.id}
+              title={workout.title}
+              plannedType={workout.intensity}
+              experience={experience}
+              prescribedDistanceM={prescribedDistanceM}
+              prescribedDurationMin={workout.duration_min}
+            />
+          ) : null}
+          {workout.sport === "cycling" ? (
+            <RideForm
+              workoutId={workout.id}
+              title={workout.title}
+              experience={experience}
+              prescribedDistanceM={prescribedDistanceM}
+              prescribedDurationMin={workout.duration_min}
+            />
+          ) : null}
+          {workout.sport === "swimming" ? (
+            <SwimForm
+              workoutId={workout.id}
+              title={workout.title}
+              experience={experience}
+              prescribedDistanceM={prescribedDistanceM}
+              prescribedDurationMin={workout.duration_min}
+            />
+          ) : null}
+          {workout.sport === "mobility" || workout.sport === "recovery" ? (
+            <Link className="btn btn-primary min-h-11" href="/recovery">Log recovery</Link>
+          ) : null}
+        </div>
       ) : (
         <div className="grid gap-3">
           {exercises.length ? (
@@ -122,16 +180,25 @@ export default async function TrainPage({
 
           <div className="flex flex-wrap gap-2">
             {workout.sport === "running" || workout.sport === "brick" ? (
-              <Link className="btn btn-primary" href={`/log/run?workout=${workout.id}&title=${encodeURIComponent(workout.title)}&intensity=${encodeURIComponent(workout.intensity)}`}>Log run</Link>
+              <>
+                <Link className="btn btn-primary min-h-11" href={`/log/run?workout=${workout.id}&title=${encodeURIComponent(workout.title)}&intensity=${encodeURIComponent(workout.intensity)}`}>Start / Log run</Link>
+                <Link className="btn btn-ghost min-h-11" href={`/train/${workout.id}?mode=log`}>Quick log</Link>
+              </>
             ) : null}
             {workout.sport === "cycling" || workout.sport === "brick" ? (
-              <Link className="btn btn-primary" href={`/log/ride?workout=${workout.id}&title=${encodeURIComponent(workout.title)}`}>Log ride</Link>
+              <>
+                <Link className="btn btn-primary min-h-11" href={`/log/ride?workout=${workout.id}&title=${encodeURIComponent(workout.title)}`}>Start / Log ride</Link>
+                <Link className="btn btn-ghost min-h-11" href={`/train/${workout.id}?mode=log`}>Quick log</Link>
+              </>
             ) : null}
             {workout.sport === "swimming" ? (
-              <Link className="btn btn-primary" href={`/log/swim?workout=${workout.id}&title=${encodeURIComponent(workout.title)}`}>Log swim</Link>
+              <>
+                <Link className="btn btn-primary min-h-11" href={`/log/swim?workout=${workout.id}&title=${encodeURIComponent(workout.title)}`}>Start / Log swim</Link>
+                <Link className="btn btn-ghost min-h-11" href={`/train/${workout.id}?mode=log`}>Quick log</Link>
+              </>
             ) : null}
             {workout.sport === "mobility" || workout.sport === "recovery" ? (
-              <Link className="btn btn-primary" href="/recovery">Log recovery</Link>
+              <Link className="btn btn-primary min-h-11" href="/recovery">Log recovery</Link>
             ) : null}
           </div>
         </div>

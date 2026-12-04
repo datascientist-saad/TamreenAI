@@ -1,10 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { TimeFields } from "@/components/time-fields";
 import { clockFromParts, parsePaceList } from "@/lib/utils";
 import { PostWorkoutFeedback, feedbackFromForm } from "@/features/training/post-workout-feedback";
+import { MetricDisclosureControls, useLoggingDetail } from "@/features/endurance/metric-disclosure";
+import {
+  derivedAvgSpeedKmh,
+  derivedPacePer100m,
+  derivedPaceSecPerKm,
+  type ExperienceTier,
+} from "@/services/training/logging-disclosure";
 import { logRide, logRun, logSwim } from "@/server/actions";
 
 function useSave() {
@@ -40,10 +47,38 @@ function intensityToSessionType(intensity: string): string {
   return map[intensity] ?? "easy";
 }
 
-export function RunForm({ workoutId, title, plannedType }: { workoutId: string | null; title: string; plannedType?: string }) {
+function formatPace(seconds: number | null): string {
+  if (seconds == null) return "—";
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+export function RunForm({
+  workoutId,
+  title,
+  plannedType,
+  experience = "intermediate",
+  prescribedDistanceM = null,
+  prescribedDurationMin = null,
+}: {
+  workoutId: string | null;
+  title: string;
+  plannedType?: string;
+  experience?: ExperienceTier;
+  prescribedDistanceM?: number | null;
+  prescribedDurationMin?: number | null;
+}) {
   const router = useRouter();
   const state = useSave();
+  const detail = useLoggingDetail("running", experience);
+  const [distanceM, setDistanceM] = useState(prescribedDistanceM != null ? String(prescribedDistanceM) : "");
+  const [durationSeconds, setDurationSeconds] = useState<number | null>(
+    prescribedDurationMin != null ? prescribedDurationMin * 60 : null,
+  );
   const defaultSessionType = plannedType ? intensityToSessionType(plannedType) : "easy";
+  const pace = useMemo(() => derivedPaceSecPerKm(distanceM ? Number(distanceM) : null, durationSeconds), [distanceM, durationSeconds]);
+
   async function submit(formData: FormData) {
     state.setPending(true);
     state.setError(null);
@@ -87,33 +122,84 @@ export function RunForm({ workoutId, title, plannedType }: { workoutId: string |
     }
   }
   return (
-    <form action={submit} className="grid gap-3">
+    <form
+      action={submit}
+      className="grid gap-3"
+      onChange={(event) => {
+        const form = event.currentTarget;
+        const distance = numberOrNull(new FormData(form).get("distanceM"));
+        const parsed = clockFromParts(
+          new FormData(form).get("durationHours"),
+          new FormData(form).get("durationMinutes"),
+          new FormData(form).get("durationSeconds"),
+        );
+        if (distance != null) setDistanceM(String(distance));
+        if (parsed.ok && parsed.seconds != null) setDurationSeconds(parsed.seconds);
+      }}
+    >
+      {workoutId ? (
+        <p className="rounded-2xl bg-maroon/10 px-4 py-3 text-sm">
+          Linked to your prescribed workout. Confirm what you did — optional metrics stay blank when unknown.
+        </p>
+      ) : null}
       <label>Title<input name="title" defaultValue={title} required /></label>
       <label>Type
         <select name="sessionType" defaultValue={defaultSessionType}>
           {["easy", "recovery", "long", "tempo", "threshold", "intervals", "vo2", "race", "brick"].map((type) => <option key={type}>{type}</option>)}
         </select>
       </label>
-      <label>Distance (metres)<input name="distanceM" inputMode="decimal" required /></label>
-      <TimeFields name="duration" legend="Duration" />
-      <label>Average heart rate<input name="avgHr" inputMode="numeric" /></label>
-      <label>Heart rate at start<input name="hrStart" inputMode="numeric" /></label>
-      <label>Heart rate at finish<input name="hrEnd" inputMode="numeric" /></label>
-      <label>Cadence<input name="cadence" inputMode="numeric" /></label>
-      <label>Elevation (m)<input name="elevationM" inputMode="decimal" /></label>
-      <label>Splits, minutes:seconds per km<input name="splits" placeholder="5:30, 5:28, 5:35" /></label>
-      <label>RPE<input name="rpe" defaultValue="5" inputMode="decimal" /></label>
-      <label>Notes<textarea name="notes" /></label>
+      <label>Distance (metres)<input name="distanceM" inputMode="decimal" required defaultValue={distanceM} /></label>
+      <TimeFields
+        name="duration"
+        legend="Duration"
+        hours={prescribedDurationMin != null ? String(Math.floor(prescribedDurationMin / 60)) : undefined}
+        minutes={prescribedDurationMin != null ? String(prescribedDurationMin % 60) : undefined}
+      />
+      {detail.visible("avg_pace") ? (
+        <p className="caption">Average pace {formatPace(pace)} /km (calculated from distance and duration)</p>
+      ) : null}
+      <label>Perceived effort / RPE<input name="rpe" defaultValue="5" inputMode="decimal" /></label>
+      <MetricDisclosureControls detail={detail} />
+      {detail.visible("avg_hr") ? <label>Average heart rate<input name="avgHr" inputMode="numeric" /></label> : null}
+      {detail.visible("max_hr") || detail.expanded ? (
+        <>
+          <label>Heart rate at start<input name="hrStart" inputMode="numeric" /></label>
+          <label>Heart rate at finish<input name="hrEnd" inputMode="numeric" /></label>
+        </>
+      ) : null}
+      {detail.visible("cadence") ? <label>Cadence<input name="cadence" inputMode="numeric" /></label> : null}
+      {detail.visible("elevation") ? <label>Elevation (m)<input name="elevationM" inputMode="decimal" /></label> : null}
+      {detail.visible("splits") ? <label>Splits, minutes:seconds per km<input name="splits" placeholder="5:30, 5:28, 5:35" /></label> : null}
+      {detail.visible("notes") ? <label>Notes<textarea name="notes" /></label> : <input type="hidden" name="notes" value="" />}
       <PostWorkoutFeedback />
       {state.error ? <p className="text-sm text-live" role="alert">{state.error}</p> : null}
-      <button className="btn btn-primary" disabled={state.pending} aria-busy={state.pending} type="submit">{state.pending ? "Saving…" : "Save run"}</button>
+      <button className="btn btn-primary min-h-11" disabled={state.pending} aria-busy={state.pending} type="submit">{state.pending ? "Saving…" : "Save run"}</button>
     </form>
   );
 }
 
-export function RideForm({ workoutId, title }: { workoutId: string | null; title: string }) {
+export function RideForm({
+  workoutId,
+  title,
+  experience = "intermediate",
+  prescribedDistanceM = null,
+  prescribedDurationMin = null,
+}: {
+  workoutId: string | null;
+  title: string;
+  experience?: ExperienceTier;
+  prescribedDistanceM?: number | null;
+  prescribedDurationMin?: number | null;
+}) {
   const router = useRouter();
   const state = useSave();
+  const detail = useLoggingDetail("cycling", experience);
+  const [distanceM, setDistanceM] = useState(prescribedDistanceM != null ? String(prescribedDistanceM) : "");
+  const [durationSeconds, setDurationSeconds] = useState<number | null>(
+    prescribedDurationMin != null ? prescribedDurationMin * 60 : null,
+  );
+  const speed = useMemo(() => derivedAvgSpeedKmh(distanceM ? Number(distanceM) : null, durationSeconds), [distanceM, durationSeconds]);
+
   async function submit(formData: FormData) {
     state.setPending(true);
     state.setError(null);
@@ -154,33 +240,75 @@ export function RideForm({ workoutId, title }: { workoutId: string | null; title
     }
   }
   return (
-    <form action={submit} className="grid gap-3">
+    <form
+      action={submit}
+      className="grid gap-3"
+      onChange={(event) => {
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const distance = numberOrNull(data.get("distanceM"));
+        const parsed = clockFromParts(data.get("durationHours"), data.get("durationMinutes"), data.get("durationSeconds"));
+        if (distance != null) setDistanceM(String(distance));
+        if (parsed.ok && parsed.seconds != null) setDurationSeconds(parsed.seconds);
+      }}
+    >
+      {workoutId ? (
+        <p className="rounded-2xl bg-maroon/10 px-4 py-3 text-sm">
+          Linked to your prescribed ride. Advanced power metrics stay optional.
+        </p>
+      ) : null}
       <label>Title<input name="title" defaultValue={title} required /></label>
       <label>Type
         <select name="sessionType" defaultValue="endurance">
           {["endurance", "tempo", "sweet_spot", "threshold", "vo2", "recovery", "brick"].map((type) => <option key={type}>{type}</option>)}
         </select>
       </label>
-      <label>Distance (metres)<input name="distanceM" inputMode="decimal" required /></label>
-      <TimeFields name="duration" legend="Duration" />
-      <label>Average power<input name="avgPower" inputMode="numeric" /></label>
-      <label>Normalized power<input name="normalizedPower" inputMode="numeric" /></label>
-      <label>FTP (watts)<input name="ftp" inputMode="numeric" /></label>
-      <label>Cadence<input name="cadence" inputMode="numeric" /></label>
-      <label>Heart rate<input name="avgHr" inputMode="numeric" /></label>
-      <label>Elevation (m)<input name="elevationM" inputMode="decimal" /></label>
-      <label>RPE<input name="rpe" defaultValue="5" /></label>
-      <label>Notes<textarea name="notes" /></label>
+      <label>Distance (metres)<input name="distanceM" inputMode="decimal" required defaultValue={distanceM} /></label>
+      <TimeFields
+        name="duration"
+        legend="Duration"
+        hours={prescribedDurationMin != null ? String(Math.floor(prescribedDurationMin / 60)) : undefined}
+        minutes={prescribedDurationMin != null ? String(prescribedDurationMin % 60) : undefined}
+      />
+      {detail.visible("avg_speed") ? <p className="caption">Average speed {speed == null ? "—" : `${speed} km/h`} (from distance and duration)</p> : null}
+      <label>Perceived effort / RPE<input name="rpe" defaultValue="5" /></label>
+      <MetricDisclosureControls detail={detail} />
+      {detail.visible("avg_power") ? <label>Average power<input name="avgPower" inputMode="numeric" /></label> : null}
+      {detail.visible("normalized_power") ? <label>Normalized power<input name="normalizedPower" inputMode="numeric" /></label> : null}
+      {detail.visible("intensity_factor") || detail.visible("tss") ? <label>FTP (watts)<input name="ftp" inputMode="numeric" /></label> : null}
+      {detail.visible("cadence") ? <label>Cadence<input name="cadence" inputMode="numeric" /></label> : null}
+      {detail.visible("avg_hr") ? <label>Heart rate<input name="avgHr" inputMode="numeric" /></label> : null}
+      {detail.visible("elevation") ? <label>Elevation (m)<input name="elevationM" inputMode="decimal" /></label> : null}
+      {detail.visible("notes") ? <label>Notes<textarea name="notes" /></label> : <input type="hidden" name="notes" value="" />}
       <PostWorkoutFeedback />
       {state.error ? <p className="text-sm text-live" role="alert">{state.error}</p> : null}
-      <button className="btn btn-primary" disabled={state.pending} aria-busy={state.pending} type="submit">{state.pending ? "Saving…" : "Save ride"}</button>
+      <button className="btn btn-primary min-h-11" disabled={state.pending} aria-busy={state.pending} type="submit">{state.pending ? "Saving…" : "Save ride"}</button>
     </form>
   );
 }
 
-export function SwimForm({ workoutId, title }: { workoutId: string | null; title: string }) {
+export function SwimForm({
+  workoutId,
+  title,
+  experience = "intermediate",
+  prescribedDistanceM = null,
+  prescribedDurationMin = null,
+}: {
+  workoutId: string | null;
+  title: string;
+  experience?: ExperienceTier;
+  prescribedDistanceM?: number | null;
+  prescribedDurationMin?: number | null;
+}) {
   const router = useRouter();
   const state = useSave();
+  const detail = useLoggingDetail("swimming", experience);
+  const [distanceM, setDistanceM] = useState(prescribedDistanceM != null ? String(prescribedDistanceM) : "");
+  const [durationSeconds, setDurationSeconds] = useState<number | null>(
+    prescribedDurationMin != null ? prescribedDurationMin * 60 : null,
+  );
+  const pace100 = useMemo(() => derivedPacePer100m(distanceM ? Number(distanceM) : null, durationSeconds), [distanceM, durationSeconds]);
+
   async function submit(formData: FormData) {
     state.setPending(true);
     state.setError(null);
@@ -219,24 +347,48 @@ export function SwimForm({ workoutId, title }: { workoutId: string | null; title
     }
   }
   return (
-    <form action={submit} className="grid gap-3">
+    <form
+      action={submit}
+      className="grid gap-3"
+      onChange={(event) => {
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const distance = numberOrNull(data.get("distanceM"));
+        const parsed = clockFromParts(data.get("durationHours"), data.get("durationMinutes"), data.get("durationSeconds"));
+        if (distance != null) setDistanceM(String(distance));
+        if (parsed.ok && parsed.seconds != null) setDurationSeconds(parsed.seconds);
+      }}
+    >
+      {workoutId ? (
+        <p className="rounded-2xl bg-maroon/10 px-4 py-3 text-sm">
+          Linked to your prescribed swim. Pool and stroke details stay optional.
+        </p>
+      ) : null}
       <label>Title<input name="title" defaultValue={title} required /></label>
       <label>Type
         <select name="sessionType" defaultValue="endurance">
           {["technique", "endurance", "threshold", "speed", "open_water"].map((type) => <option key={type}>{type}</option>)}
         </select>
       </label>
-      <label>Distance (metres)<input name="distanceM" inputMode="decimal" required /></label>
-      <TimeFields name="duration" legend="Duration" />
-      <label>Laps<input name="laps" inputMode="numeric" /></label>
-      <label>Stroke rate<input name="strokeRate" inputMode="numeric" /></label>
-      <label>Stroke count<input name="strokeCount" inputMode="numeric" /></label>
-      <label>SWOLF<input name="swolf" inputMode="decimal" /></label>
-      <label>RPE<input name="rpe" defaultValue="5" /></label>
-      <label>Notes<textarea name="notes" /></label>
+      <label>Distance (metres)<input name="distanceM" inputMode="decimal" required defaultValue={distanceM} /></label>
+      <TimeFields
+        name="duration"
+        legend="Duration"
+        hours={prescribedDurationMin != null ? String(Math.floor(prescribedDurationMin / 60)) : undefined}
+        minutes={prescribedDurationMin != null ? String(prescribedDurationMin % 60) : undefined}
+      />
+      {detail.visible("pace_per_100") ? <p className="caption">Pace /100 m {formatPace(pace100)} (from distance and duration)</p> : null}
+      <label>Perceived effort / RPE<input name="rpe" defaultValue="5" /></label>
+      <MetricDisclosureControls detail={detail} />
+      {detail.visible("stroke_type") ? null : null}
+      {detail.visible("lap_count") ? <label>Laps<input name="laps" inputMode="numeric" /></label> : null}
+      {detail.visible("stroke_rate") ? <label>Stroke rate<input name="strokeRate" inputMode="numeric" /></label> : null}
+      {detail.visible("stroke_count") ? <label>Stroke count<input name="strokeCount" inputMode="numeric" /></label> : null}
+      {detail.visible("swolf") ? <label>SWOLF<input name="swolf" inputMode="decimal" /></label> : null}
+      {detail.visible("notes") ? <label>Notes<textarea name="notes" /></label> : <input type="hidden" name="notes" value="" />}
       <PostWorkoutFeedback />
       {state.error ? <p className="text-sm text-live" role="alert">{state.error}</p> : null}
-      <button className="btn btn-primary" disabled={state.pending} aria-busy={state.pending} type="submit">{state.pending ? "Saving…" : "Save swim"}</button>
+      <button className="btn btn-primary min-h-11" disabled={state.pending} aria-busy={state.pending} type="submit">{state.pending ? "Saving…" : "Save swim"}</button>
     </form>
   );
 }

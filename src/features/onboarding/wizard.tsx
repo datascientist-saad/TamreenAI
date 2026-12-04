@@ -1,15 +1,32 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { TimeFields } from "@/components/time-fields";
-import type { OnboardingDraft } from "@/lib/onboarding-draft";
+import type { OnboardingDraft, SportFrequencyDraft } from "@/lib/onboarding-draft";
 import { blankOnboardingDraft } from "@/lib/onboarding-draft";
 import { goalGroups, goalOptions, sportGroups, sportLabels, type SportSlug } from "@/lib/sports";
 import { clockFromParts, clockParts } from "@/lib/utils";
 import { saveOnboarding } from "@/server/actions";
+import { expandTrainingSports } from "@/services/training/priorities";
+import {
+  FREQUENCY_OPTIONS,
+  parseFrequencyChoice,
+  validateFrequencyPlan,
+  type FrequencyConflict,
+  type FrequencyMode,
+} from "@/services/training/frequency";
 
 const dayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const dayLong = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const TOTAL_STEPS = 9;
+const EXPERIENCE_LEVELS = ["beginner", "intermediate", "advanced", "elite"] as const;
+const FREQUENCY_MODES: Array<{ value: FrequencyMode; label: string }> = [
+  { value: "flexible", label: "Flexible" },
+  { value: "fixed", label: "Fixed" },
+  { value: "adaptive", label: "Adaptive" },
+];
+const GYM_SPORTS = new Set(["strength", "bodybuilding"]);
+const TRI_DISCIPLINES = new Set(["running", "cycling", "swimming"]);
 
 function readForm(form: HTMLFormElement) {
   const values: Record<string, string> = {};
@@ -27,6 +44,39 @@ function numberOrNull(value: string) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function defaultFrequencyRow(sport: string, experience: SportFrequencyDraft["experience"]): SportFrequencyDraft {
+  return {
+    sport,
+    sessionsPerWeek: null,
+    mode: "flexible",
+    experience,
+    preferredDays: null,
+    strictAvailability: false,
+  };
+}
+
+function syncFrequencyRows(
+  sports: string[],
+  previous: SportFrequencyDraft[],
+  fallbackExperience: SportFrequencyDraft["experience"],
+): SportFrequencyDraft[] {
+  const expanded = expandTrainingSports(sports);
+  const bySport = new Map(previous.map((row) => [row.sport, row]));
+  return expanded.map((sport) => {
+    const existing = bySport.get(sport);
+    return existing ? { ...existing, sport } : defaultFrequencyRow(sport, fallbackExperience);
+  });
+}
+
+function frequencyChoiceValue(sessions: number | null): string {
+  return sessions == null ? "ai" : String(sessions);
+}
+
+function formatConflict(conflict: FrequencyConflict): string {
+  const tips = conflict.suggestions.length ? ` Try: ${conflict.suggestions.join("; ")}.` : "";
+  return `${conflict.title}. ${conflict.explanation}${tips}`;
+}
+
 export function OnboardingWizard({
   initialStep = 0,
   draft = blankOnboardingDraft(),
@@ -34,7 +84,7 @@ export function OnboardingWizard({
   initialStep?: number;
   draft?: OnboardingDraft;
 }) {
-  const [step, setStep] = useState(Math.min(Math.max(initialStep, 0), 7));
+  const [step, setStep] = useState(Math.min(Math.max(initialStep, 0), TOTAL_STEPS - 1));
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [sportsPicked, setSports] = useState<string[]>(draft.sports);
@@ -48,6 +98,12 @@ export function OnboardingWizard({
   const [bike, setBike] = useState(draft.bikeAccess);
   const [redFlag, setRedFlag] = useState(draft.redFlag);
   const [healthConsent, setHealthConsent] = useState(draft.preferences.healthDataConsent);
+  const [sportFrequencies, setSportFrequencies] = useState<SportFrequencyDraft[]>(() =>
+    syncFrequencyRows(draft.sports, draft.sportFrequencies, draft.experience),
+  );
+  const [gymAttendancePerWeek, setGymAttendancePerWeek] = useState<number | null>(draft.gymAttendancePerWeek);
+  const [showAdvancedFrequency, setShowAdvancedFrequency] = useState(false);
+  const [frequencyConflicts, setFrequencyConflicts] = useState<FrequencyConflict[]>([]);
   const five = clockParts(draft.benchmarks.fiveKSeconds);
   const ten = clockParts(draft.benchmarks.tenKSeconds);
   const half = clockParts(draft.benchmarks.halfSeconds);
@@ -57,10 +113,9 @@ export function OnboardingWizard({
   const goalTime = clockParts(draft.goalTimeSeconds);
   const selectedDays = dayLong.filter((_, index) => preferred.includes(index));
   const selectedSports = sportsPicked.map((slug) => sportLabels[slug as SportSlug] ?? slug);
-
-  function toggle(list: string[], value: string, set: (next: string[]) => void) {
-    set(list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
-  }
+  const expandedSports = useMemo(() => expandTrainingSports(sportsPicked), [sportsPicked]);
+  const sharesGymAttendance = expandedSports.includes("strength") && expandedSports.includes("bodybuilding");
+  const showsTriNote = sportsPicked.includes("triathlon");
 
   function chooseGoal(slug: string) {
     const selected = goalPicked.includes(slug);
@@ -77,6 +132,51 @@ export function OnboardingWizard({
     if (!next.length) return;
     setGoals(next);
     setPrimary(next[0]);
+  }
+
+  function updateSports(next: string[]) {
+    setSports(next);
+    setSportFrequencies((previous) => syncFrequencyRows(next, previous, draft.experience));
+    const expanded = expandTrainingSports(next);
+    if (!(expanded.includes("strength") && expanded.includes("bodybuilding"))) {
+      setGymAttendancePerWeek(null);
+    }
+  }
+
+  function updateFrequency(sport: string, patch: Partial<SportFrequencyDraft>) {
+    setSportFrequencies((previous) => {
+      const rows = syncFrequencyRows(sportsPicked, previous, draft.experience);
+      return rows.map((row) => (row.sport === sport ? { ...row, ...patch } : row));
+    });
+  }
+
+  function currentFrequencyConflicts(multipleSessions: boolean): FrequencyConflict[] {
+    return validateFrequencyPlan({
+      sports: sportsPicked,
+      preferences: sportFrequencies.map((row) => ({
+        sport: row.sport,
+        sessionsPerWeek: row.sessionsPerWeek,
+        mode: row.mode,
+        preferredDays: row.preferredDays,
+        strictAvailability: row.strictAvailability,
+        experience: row.experience,
+      })),
+      availableDays: preferred.length ? preferred : [1, 2, 3, 4, 5, 6],
+      multipleSessionsPerDay: multipleSessions,
+      gymAttendancePerWeek: sharesGymAttendance ? gymAttendancePerWeek : null,
+    });
+  }
+
+  function applyFrequencyGate(multipleSessions: boolean): boolean {
+    const conflicts = currentFrequencyConflicts(multipleSessions);
+    setFrequencyConflicts(conflicts);
+    const blocking = conflicts.filter((conflict) => conflict.severity === "blocking");
+    if (blocking.length) {
+      setError(formatConflict(blocking[0]));
+      return false;
+    }
+    setError("");
+    return true;
   }
 
   return (
@@ -104,7 +204,7 @@ export function OnboardingWizard({
           return;
         }
       }
-      if (step < 7) {
+      if (step < TOTAL_STEPS - 1) {
         if (step === 1 && sportsPicked.length === 0) {
           setError("Choose at least one sport.");
           return;
@@ -113,11 +213,16 @@ export function OnboardingWizard({
           setError("Choose at least one goal.");
           return;
         }
-        if (step === 4 && preferred.length === 0) {
+        if (step === 4) {
+          if (!applyFrequencyGate(doubles === true)) return;
+          setStep(step + 1);
+          return;
+        }
+        if (step === 5 && preferred.length === 0) {
           setError("Choose at least one day you can train.");
           return;
         }
-        if (step === 4) {
+        if (step === 5) {
           const minutes = numberOrNull(text("minutes"));
           if (minutes == null || minutes < 15 || minutes > 360) {
             setError("Enter the minutes you can train, from 15 to 360.");
@@ -125,6 +230,7 @@ export function OnboardingWizard({
           }
         }
         setError("");
+        setFrequencyConflicts([]);
         setStep(step + 1);
         return;
       }
@@ -163,7 +269,7 @@ export function OnboardingWizard({
       if (minutes == null || minutes < 15 || minutes > 360) {
         setError("Enter the minutes you can train, from 15 to 360.");
         setPending(false);
-        setStep(4);
+        setStep(5);
         return;
       }
       if (training && (!text("eventName").trim() || !/^\d{4}-\d{2}-\d{2}$/.test(text("eventDate")))) {
@@ -178,6 +284,11 @@ export function OnboardingWizard({
       }
       if (doubles === true && minutes < 40) {
         setError("Two workouts a day need at least 40 minutes available each day so both sessions can share the budget.");
+        setPending(false);
+        setStep(5);
+        return;
+      }
+      if (!applyFrequencyGate(doubles === true)) {
         setPending(false);
         setStep(4);
         return;
@@ -196,6 +307,8 @@ export function OnboardingWizard({
         return;
       }
       const primaryGoal = goalPicked.includes(primary) ? primary : goalPicked[0];
+      const maxSessionMinutes = num("maxSessionMinutes");
+      const syncedFrequencies = syncFrequencyRows(sportsPicked, sportFrequencies, (text("experience") || draft.experience) as SportFrequencyDraft["experience"]);
       try {
         const result = await saveOnboarding({
           fullName: text("fullName").trim(),
@@ -211,10 +324,21 @@ export function OnboardingWizard({
           customGoal: text("customGoal"),
           preferredDays: preferred,
           minutesPerDay: minutes,
+          maxSessionMinutes,
           multipleSessionsPerDay: doubles === true,
           gymAccess: gym,
           poolAccess: pool,
           bikeAccess: bike,
+          gymAttendancePerWeek: sharesGymAttendance ? gymAttendancePerWeek : null,
+          preferredRestDays: draft.preferredRestDays,
+          sportFrequencies: syncedFrequencies.map((row) => ({
+            sport: row.sport,
+            sessionsPerWeek: sharesGymAttendance && GYM_SPORTS.has(row.sport) ? null : row.sessionsPerWeek,
+            mode: row.mode,
+            experience: row.experience,
+            preferredDays: row.preferredDays ?? undefined,
+            strictAvailability: row.strictAvailability,
+          })),
           injuries: text("injuryArea").trim() ? [{
             status: "current",
             bodyArea: text("injuryArea").trim(),
@@ -268,7 +392,7 @@ export function OnboardingWizard({
         setPending(false);
       }
     }}>
-      <p className="eyebrow">Step {step + 1} of 8</p>
+      <p className="eyebrow">Step {step + 1} of {TOTAL_STEPS}</p>
       <h1 className="text-3xl font-extrabold">{draft.completed ? "Update your training profile." : "Build the athlete model first."}</h1>
       {draft.completed ? <p className="text-sm text-muted">Your saved answers are filled in. Change what you want, then update the plan. Completed workouts stay.</p> : null}
       <div className={step === 0 ? "grid gap-3" : "hidden"}>
@@ -305,7 +429,10 @@ export function OnboardingWizard({
               {group.slugs.map((slug) => {
                 const on = sportsPicked.includes(slug);
                 return (
-                  <button key={slug} type="button" aria-pressed={on} className={`btn ${on ? "btn-primary" : "btn-ghost"}`} onClick={() => toggle(sportsPicked, slug, setSports)}>
+                  <button key={slug} type="button" aria-pressed={on} className={`btn ${on ? "btn-primary" : "btn-ghost"}`} onClick={() => {
+                    const next = sportsPicked.includes(slug) ? sportsPicked.filter((item) => item !== slug) : [...sportsPicked, slug];
+                    updateSports(next);
+                  }}>
                     {on ? "Selected · " : ""}{sportLabels[slug]}
                   </button>
                 );
@@ -373,7 +500,103 @@ export function OnboardingWizard({
               <label>Deadlift kg<input name="deadlift" type="number" step="0.5" defaultValue={draft.benchmarks.deadliftKg ?? ""} /></label>
           </div>
         </div>
-      <div className={step === 4 ? "grid gap-3" : "hidden"}>
+      <div className={step === 4 ? "grid gap-4" : "hidden"}>
+          <p className="font-bold">Your Training Routine</p>
+          <p className="text-sm text-muted">Set experience and weekly frequency for each sport. Leave frequency on Tamreen AI when you want the planner to decide.</p>
+          {showsTriNote ? (
+            <p className="rounded-2xl bg-maroon/10 px-4 py-3 text-sm font-semibold">
+              Triathlon frequencies are set on swimming, cycling, and running together — they share one coordinated endurance load.
+            </p>
+          ) : null}
+          {sharesGymAttendance ? (
+            <div className="grid gap-3 rounded-2xl border border-line bg-card p-4">
+              <p className="font-bold">Gym attendance</p>
+              <p className="text-sm text-muted">Strength and bodybuilding share gym visits. Set how many times you want to be in the gym each week; experience can still differ by sport.</p>
+              <label>Gym visits per week
+                <select
+                  value={frequencyChoiceValue(gymAttendancePerWeek)}
+                  onChange={(event) => setGymAttendancePerWeek(parseFrequencyChoice(event.target.value))}
+                >
+                  {FREQUENCY_OPTIONS.map((option) => (
+                    <option key={String(option.value)} value={String(option.value)}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          ) : null}
+          {expandedSports.map((sport) => {
+            const row = sportFrequencies.find((item) => item.sport === sport) ?? defaultFrequencyRow(sport, draft.experience);
+            const hideFrequency = sharesGymAttendance && GYM_SPORTS.has(sport);
+            const label = sportLabels[sport as SportSlug] ?? sport;
+            return (
+              <div key={sport} className="grid gap-3 rounded-2xl border border-line bg-card p-4">
+                <p className="font-bold">{label}</p>
+                {showsTriNote && TRI_DISCIPLINES.has(sport) ? (
+                  <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted">Triathlon discipline</p>
+                ) : null}
+                <label>Experience
+                  <select
+                    value={row.experience}
+                    onChange={(event) => updateFrequency(sport, { experience: event.target.value as SportFrequencyDraft["experience"] })}
+                  >
+                    {EXPERIENCE_LEVELS.map((level) => (
+                      <option key={level} value={level}>{level[0].toUpperCase() + level.slice(1)}</option>
+                    ))}
+                  </select>
+                </label>
+                {hideFrequency ? (
+                  <p className="text-sm text-muted">Frequency follows shared gym attendance above.</p>
+                ) : (
+                  <label>Weekly frequency
+                    <select
+                      value={frequencyChoiceValue(row.sessionsPerWeek)}
+                      onChange={(event) => updateFrequency(sport, { sessionsPerWeek: parseFrequencyChoice(event.target.value) })}
+                    >
+                      {FREQUENCY_OPTIONS.map((option) => (
+                        <option key={String(option.value)} value={String(option.value)}>{option.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {showAdvancedFrequency ? (
+                  <label>Scheduling mode
+                    <select
+                      value={row.mode}
+                      onChange={(event) => updateFrequency(sport, { mode: event.target.value as FrequencyMode })}
+                    >
+                      {FREQUENCY_MODES.map((mode) => (
+                        <option key={mode.value} value={mode.value}>{mode.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+            );
+          })}
+          <Choice
+            on={showAdvancedFrequency}
+            label="Advanced frequency modes (fixed / flexible / adaptive)"
+            onClick={() => setShowAdvancedFrequency((value) => !value)}
+          />
+          {frequencyConflicts.length ? (
+            <div className="grid gap-2" aria-live="polite">
+              {frequencyConflicts.map((conflict) => (
+                <div key={conflict.code} className="rounded-2xl border border-line bg-maroon/10 px-4 py-3 text-sm">
+                  <p className="font-bold">{conflict.title}</p>
+                  <p className="mt-1 text-muted">{conflict.explanation}</p>
+                  {conflict.suggestions.length ? (
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-muted">
+                      {conflict.suggestions.map((suggestion) => (
+                        <li key={suggestion}>{suggestion}</li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      <div className={step === 5 ? "grid gap-3" : "hidden"}>
           <p className="font-bold">Days you can train</p>
           <p className="text-sm text-muted">Selected days are filled in. Open days stay dashed.</p>
           <div className="grid grid-cols-7 gap-1.5" role="group" aria-label="Days you can train">
@@ -398,6 +621,7 @@ export function OnboardingWizard({
             {selectedDays.length ? `Selected ${selectedDays.length} ${selectedDays.length === 1 ? "day" : "days"}: ${selectedDays.join(", ")}` : "No days selected yet. Choose at least one."}
           </p>
           <label>Minutes available each day<input name="minutes" type="number" min={15} max={360} defaultValue={draft.minutesPerDay} /></label>
+          <label>Max minutes per session (optional)<input name="maxSessionMinutes" type="number" min={15} max={360} defaultValue={draft.maxSessionMinutes} /></label>
           <p className="text-sm text-muted">This is the total for the day. If you allow two workouts, they share these minutes (for example 120 minutes becomes two sessions that add up to 120).</p>
           <div className="grid gap-2">
             <Choice on={gym} label="Gym" onClick={() => setGym((value) => !value)} />
@@ -405,7 +629,7 @@ export function OnboardingWizard({
             <Choice on={bike} label="Bike" onClick={() => setBike((value) => !value)} />
           </div>
         </div>
-      <div className={step === 5 ? "grid gap-3" : "hidden"}>
+      <div className={step === 6 ? "grid gap-3" : "hidden"}>
           <label>Current injury area<input name="injuryArea" placeholder="Leave blank if none" defaultValue={draft.injuryArea} /></label>
           <label>What should Tamreen avoid?<input name="avoid" placeholder="squat, overhead" defaultValue={draft.avoid} /></label>
           <label>Notes<textarea name="injuryNote" defaultValue={draft.injuryNote} /></label>
@@ -418,7 +642,7 @@ export function OnboardingWizard({
           </label>
           <Choice on={redFlag} label="Severe pain, chest pain, fainting, or another reason to stop training" onClick={() => setRedFlag((value) => !value)} />
         </div>
-      <div className={step === 6 ? "grid gap-3" : "hidden"}>
+      <div className={step === 7 ? "grid gap-3" : "hidden"}>
           <fieldset className="grid gap-2">
             <legend className="font-bold">Are you comfortable with more than one workout on the same day?</legend>
             <p className="text-sm text-muted">Yes means some days can have two sessions that share your daily minutes, so every sport you picked still fits. The maximum is two workouts a day — never more. No means one workout a day, and any sport that does not fit rotates through the plan.</p>
@@ -444,7 +668,7 @@ export function OnboardingWizard({
               <TimeFields name="goalTime" legend="Goal time (optional)" hours={goalTime.hours} minutes={goalTime.minutes} seconds={goalTime.seconds} />
           </div>
         </div>
-      <div className={step === 7 ? "grid gap-3" : "hidden"}>
+      <div className={step === 8 ? "grid gap-3" : "hidden"}>
           <p className="text-sm text-muted">Nutrition and scheduling preferences. Advanced diet details can be refined later in Nutrition.</p>
           <label>Dietary preference
             <select name="dietaryPattern" defaultValue={draft.preferences.dietaryPattern}>
@@ -487,8 +711,8 @@ export function OnboardingWizard({
         </div>
       {error ? <p className="text-sm text-live">{error}</p> : null}
       <div className="flex gap-2">
-        {step > 0 ? <button className="btn btn-ghost" type="button" onClick={() => { setError(""); setStep(step - 1); }}>Back</button> : null}
-        <button className="btn btn-primary" type="submit" disabled={pending}>{pending ? "Creating…" : step === 7 ? (draft.completed ? "Update plan" : "Build plan preview") : "Continue"}</button>
+        {step > 0 ? <button className="btn btn-ghost" type="button" onClick={() => { setError(""); setFrequencyConflicts([]); setStep(step - 1); }}>Back</button> : null}
+        <button className="btn btn-primary" type="submit" disabled={pending}>{pending ? "Creating…" : step === TOTAL_STEPS - 1 ? (draft.completed ? "Update plan" : "Build plan preview") : "Continue"}</button>
       </div>
     </form>
   );
