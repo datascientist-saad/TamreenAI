@@ -4,7 +4,7 @@ import { startTransition, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Plus, Timer } from "lucide-react";
 import { clearActiveWorkout, readActiveWorkout, writeActiveWorkout } from "@/lib/active-workout";
-import { displayToKg, kgToDisplay } from "@/lib/utils";
+import { displayToKg, kgToDisplay, kgToInputValue } from "@/lib/utils";
 import { isMetricVisible, type DetailLevel, type ExperienceTier } from "@/services/training/logging-disclosure";
 import { PostWorkoutFeedback, feedbackFromForm } from "@/features/training/post-workout-feedback";
 import { logStrength } from "@/server/actions";
@@ -68,6 +68,22 @@ function buildPrefillSets(exercises: LoggerExercise[]): DraftSet[] {
   return rows;
 }
 
+function parseWeightDraft(raw: string, unit: "kg" | "lb"): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "." || trimmed === "-") return null;
+  const display = Number(trimmed);
+  if (!Number.isFinite(display) || display < 0) return null;
+  return Math.round(displayToKg(display, unit) * 10) / 10;
+}
+
+function parseRepsDraft(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  const reps = Number(trimmed);
+  if (!Number.isFinite(reps) || reps <= 0) return null;
+  return Math.floor(reps);
+}
+
 export function StrengthLogger({
   workoutId,
   title,
@@ -94,6 +110,8 @@ export function StrengthLogger({
   const [finishing, setFinishing] = useState(mode === "log" || mode === "finish");
   const [expandedMetrics, setExpandedMetrics] = useState(false);
   const [restFor, setRestFor] = useState<number | null>(null);
+  const [weightDrafts, setWeightDrafts] = useState<Record<number, string>>({});
+  const [repsDrafts, setRepsDrafts] = useState<Record<number, string>>({});
 
   const showAdvanced = (metric: "rpe" | "rir" | "rest" | "tempo" | "notes") =>
     isMetricVisible("strength", metric, experience, { override: detailOverride, expanded: expandedMetrics });
@@ -199,6 +217,8 @@ export function StrengthLogger({
 
   function confirmAsPrescribed() {
     setSets((current) => current.map((set) => ({ ...set, confirmed: true })));
+    setWeightDrafts({});
+    setRepsDrafts({});
     setFinishing(true);
   }
 
@@ -321,81 +341,93 @@ export function StrengthLogger({
 
         <div className="flex items-center gap-2 rounded-[var(--radius-sm)] bg-elevated px-3 py-2 text-sm">
           <Timer size={16} className="text-maroon" strokeWidth={1.75} aria-hidden />
-          <span className="font-semibold">{doneForActive}/{active.sets} working sets confirmed</span>
+          <span className="font-semibold">{doneForActive}/{active.sets || activeSets.length} working sets confirmed</span>
           {restFor != null && restFor > 0 ? <span className="ml-auto metric">Rest {restFor}s</span> : null}
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[28rem] text-sm">
-            <thead>
-              <tr className="text-left text-muted">
-                <th className="px-1 py-2 font-semibold">Set</th>
-                <th className="px-1 py-2 font-semibold">Previous</th>
-                <th className="px-1 py-2 font-semibold">Weight</th>
-                <th className="px-1 py-2 font-semibold">Reps</th>
-                <th className="px-1 py-2 font-semibold">Done</th>
-              </tr>
-            </thead>
-            <tbody>
-              {activeSets.map((set) => {
-                const indexInAll = sets.findIndex((row) => row === set);
-                return (
-                  <tr key={`${set.exerciseName}-${set.setNumber}-${indexInAll}`} className={set.confirmed ? "bg-success-soft/40" : undefined}>
-                    <td className="px-1 py-2 font-semibold">{set.warmup ? "WU" : set.setNumber}</td>
-                    <td className="px-1 py-2 text-muted">
-                      {active.last ? `${kgToDisplay(active.last.weightKg, weightUnit)} × ${active.last.reps}` : "—"}
-                    </td>
-                    <td className="px-1 py-2">
-                      <input
-                        className="min-h-11 w-20"
-                        inputMode="decimal"
-                        aria-label={`Weight for set ${set.setNumber}`}
-                        value={kgToDisplay(set.weightKg, weightUnit)}
-                        onChange={(event) => {
-                          const display = Number(event.target.value);
-                          updateSet(indexInAll, {
-                            weightKg: Number.isFinite(display) ? Math.round(displayToKg(display, weightUnit) * 10) / 10 : 0,
-                            confirmed: false,
-                          });
-                        }}
-                      />
-                    </td>
-                    <td className="px-1 py-2">
-                      <input
-                        className="min-h-11 w-16"
-                        inputMode="numeric"
-                        aria-label={`Reps for set ${set.setNumber}`}
-                        value={set.reps}
-                        onChange={(event) => {
-                          const reps = Number(event.target.value);
-                          updateSet(indexInAll, {
-                            reps: Number.isFinite(reps) ? reps : 0,
-                            confirmed: false,
-                          });
-                        }}
-                      />
-                    </td>
-                    <td className="px-1 py-2">
-                      <button
-                        type="button"
-                        className={cnToggle(set.confirmed)}
-                        aria-pressed={set.confirmed}
-                        aria-label={set.confirmed ? `Unconfirm set ${set.setNumber}` : `Confirm set ${set.setNumber}`}
-                        onClick={() => {
-                          const next = !set.confirmed;
-                          updateSet(indexInAll, { confirmed: next });
-                          if (next) setRestFor(set.restSeconds ?? 90);
-                        }}
-                      >
-                        <Check size={16} strokeWidth={2} aria-hidden />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <ul className="grid gap-2">
+          {activeSets.map((set) => {
+            const indexInAll = sets.findIndex((row) => row === set);
+            const weightValue = weightDrafts[indexInAll] ?? kgToInputValue(set.weightKg, weightUnit);
+            const repsValue = repsDrafts[indexInAll] ?? String(set.reps);
+            return (
+              <li
+                key={`${set.exerciseName}-${set.setNumber}-${indexInAll}`}
+                className={`grid gap-2 rounded-[var(--radius-sm)] border border-line p-3 ${set.confirmed ? "bg-success-soft/40" : "bg-paper"}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold">{set.warmup ? "Warm-up" : `Set ${set.setNumber}`}</p>
+                  <p className="caption">
+                    Prev {active.last ? `${kgToInputValue(active.last.weightKg, weightUnit)} × ${active.last.reps}` : "—"}
+                  </p>
+                </div>
+                <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+                  <label className="grid gap-1 text-xs font-semibold text-muted">
+                    Weight ({weightUnit})
+                    <input
+                      className="min-h-11 w-full"
+                      inputMode="decimal"
+                      aria-label={`Weight for set ${set.setNumber}`}
+                      value={weightValue}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
+                        setWeightDrafts((current) => ({ ...current, [indexInAll]: raw }));
+                        const parsed = parseWeightDraft(raw, weightUnit);
+                        if (parsed == null) return;
+                        updateSet(indexInAll, { weightKg: parsed, confirmed: false });
+                      }}
+                      onBlur={() => {
+                        setWeightDrafts((current) => {
+                          const next = { ...current };
+                          delete next[indexInAll];
+                          return next;
+                        });
+                      }}
+                    />
+                  </label>
+                  <label className="grid gap-1 text-xs font-semibold text-muted">
+                    Reps
+                    <input
+                      className="min-h-11 w-full"
+                      inputMode="numeric"
+                      aria-label={`Reps for set ${set.setNumber}`}
+                      value={repsValue}
+                      onChange={(event) => {
+                        const raw = event.target.value;
+                        if (raw !== "" && !/^\d*$/.test(raw)) return;
+                        setRepsDrafts((current) => ({ ...current, [indexInAll]: raw }));
+                        const parsed = parseRepsDraft(raw);
+                        if (parsed == null) return;
+                        updateSet(indexInAll, { reps: parsed, confirmed: false });
+                      }}
+                      onBlur={() => {
+                        setRepsDrafts((current) => {
+                          const next = { ...current };
+                          delete next[indexInAll];
+                          return next;
+                        });
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className={cnToggle(set.confirmed)}
+                    aria-pressed={set.confirmed}
+                    aria-label={set.confirmed ? `Unconfirm set ${set.setNumber}` : `Confirm set ${set.setNumber}`}
+                    onClick={() => {
+                      const next = !set.confirmed;
+                      updateSet(indexInAll, { confirmed: next });
+                      if (next) setRestFor(set.restSeconds ?? 90);
+                    }}
+                  >
+                    <Check size={16} strokeWidth={2} aria-hidden />
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
 
         {showAdvanced("rpe") || showAdvanced("rest") ? (
           <div className="grid gap-2 sm:grid-cols-2">
@@ -473,6 +505,8 @@ export function StrengthLogger({
               onClick={() => {
                 if (!window.confirm("Discard this in-progress workout? Confirmed sets will be cleared locally.")) return;
                 setSets(buildPrefillSets(exercises));
+                setWeightDrafts({});
+                setRepsDrafts({});
                 setActiveIndex(0);
                 if (workoutId) clearActiveWorkout(workoutId);
                 window.dispatchEvent(new Event("tamreen-active-workout"));

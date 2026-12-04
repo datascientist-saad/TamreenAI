@@ -1053,7 +1053,7 @@ export async function logStrength(input: {
       href: "/recovery",
     });
   }
-  await supabase.from("completed_sets").insert(sets.map((set, index) => ({
+  const { error: setsError } = await supabase.from("completed_sets").insert(sets.map((set, index) => ({
     completed_workout_id: completed.id,
     exercise_id: set.exerciseId,
     exercise_name: set.exerciseName,
@@ -1067,7 +1067,11 @@ export async function logStrength(input: {
     is_warmup: set.warmup,
     notes: set.notes,
   })));
-  await supabase.from("strength_sessions").insert({
+  if (setsError) {
+    await supabase.from("completed_workouts").delete().eq("id", completed.id).eq("user_id", user.id);
+    throw new Error(setsError.message || "Sets were not saved. Try again.");
+  }
+  const { error: sessionError } = await supabase.from("strength_sessions").insert({
     completed_workout_id: completed.id,
     user_id: user.id,
     total_sets: sets.filter((set) => !set.warmup).length,
@@ -1075,23 +1079,38 @@ export async function logStrength(input: {
     total_volume_kg: volume,
     focus: input.title,
   });
+  if (sessionError) {
+    await supabase.from("completed_workouts").delete().eq("id", completed.id).eq("user_id", user.id);
+    throw new Error(sessionError.message || "Strength session summary was not saved.");
+  }
   if (input.workoutId) {
-    await supabase.from("workouts").update({ status: "completed" }).eq("id", input.workoutId).eq("user_id", user.id);
+    const { error: statusError } = await supabase
+      .from("workouts")
+      .update({ status: "completed" })
+      .eq("id", input.workoutId)
+      .eq("user_id", user.id);
+    if (statusError) {
+      throw new Error(statusError.message || "Workout status was not updated.");
+    }
   }
   await recordLiftPrs(supabase, user.id, sets);
   await refreshScores(supabase, user.id);
-  await maybeProposePostLogAdaptation(supabase, user.id, {
-    sport,
-    title: input.title,
-    durationMin: Math.max(20, sets.length * 3),
-    rpe: input.rpe,
-    strengthVolumeKg: volume,
-    setsCompleted: sets.filter((set) => !set.warmup).length,
-    exerciseSlugs: sets.map((set) => set.exerciseName),
-    completedAsPlanned: input.completedAsPlanned ?? true,
-    painReported: input.painReported,
-    partial: !(input.completedAsPlanned ?? true),
-  });
+  try {
+    await maybeProposePostLogAdaptation(supabase, user.id, {
+      sport,
+      title: input.title,
+      durationMin: Math.max(20, sets.length * 3),
+      rpe: input.rpe,
+      strengthVolumeKg: volume,
+      setsCompleted: sets.filter((set) => !set.warmup).length,
+      exerciseSlugs: sets.map((set) => set.exerciseName),
+      completedAsPlanned: input.completedAsPlanned ?? true,
+      painReported: input.painReported,
+      partial: !(input.completedAsPlanned ?? true),
+    });
+  } catch {
+    // Session already saved — adaptation is best-effort and must not block logging.
+  }
   revalidatePath("/home");
   revalidatePath("/records");
   revalidatePath("/plan");
@@ -1417,6 +1436,137 @@ export async function logSwim(input: {
   await refreshScores(supabase, user.id);
   revalidatePath("/home");
   return { ok: true };
+}
+
+const COURT_FIELD_SPORTS = new Set([
+  "football",
+  "padel",
+  "basketball",
+  "tennis",
+  "volleyball",
+  "pickleball",
+  "badminton",
+  "cricket",
+]);
+
+const genericSessionSchema = z.object({
+  workoutId: z.string().uuid().nullable(),
+  sport: z.string().min(1),
+  title: z.string().min(1),
+  durationMin: z.number().int().positive().max(600),
+  rpe: z.number().min(1).max(10),
+  notes: z.string().max(500),
+  completedAsPlanned: z.boolean().optional(),
+  fatigueAfter: z.number().min(1).max(5).nullable().optional(),
+  painReported: z.boolean().optional(),
+  athleteFeedback: z.string().max(500).optional(),
+  feeling: z.string().nullable().optional(),
+  difficultyLabel: z.string().nullable().optional(),
+});
+
+/** Log court/field (and other non-specialty) sessions into completed_workouts. */
+export async function logGenericSession(input: z.infer<typeof genericSessionSchema>) {
+  const parsed = genericSessionSchema.parse(input);
+  const { supabase, user } = await limit("log_session", 40, 3600);
+  let sport = parsed.sport;
+  if (parsed.workoutId) {
+    const [{ data: existingLog }, { data: planned }] = await Promise.all([
+      supabase
+        .from("completed_workouts")
+        .select("id")
+        .eq("workout_id", parsed.workoutId)
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      supabase
+        .from("workouts")
+        .select("sport")
+        .eq("id", parsed.workoutId)
+        .eq("user_id", user.id)
+        .maybeSingle(),
+    ]);
+    if (existingLog) {
+      throw new Error("This prescribed workout was already logged. Duplicate saves are blocked.");
+    }
+    if (planned?.sport) sport = planned.sport;
+  }
+  if (sport === "strength" || sport === "bodybuilding") {
+    throw new Error("Use the strength logger for gym sessions.");
+  }
+  if (sport === "running" || sport === "cycling" || sport === "swimming" || sport === "brick") {
+    throw new Error("Use the sport-specific endurance form for this session.");
+  }
+  const feeling = parsed.feeling === "exhausted" || parsed.feeling === "okay" || parsed.feeling === "good" || parsed.feeling === "great"
+    ? parsed.feeling
+    : null;
+  const difficultyLabel = parsed.difficultyLabel === "easy" || parsed.difficultyLabel === "moderate"
+    || parsed.difficultyLabel === "hard" || parsed.difficultyLabel === "very_hard"
+    ? parsed.difficultyLabel
+    : null;
+  const notes = [
+    parsed.notes,
+    parsed.athleteFeedback ? `Feedback: ${parsed.athleteFeedback}` : "",
+    parsed.painReported ? "Pain or discomfort reported after the session." : "",
+  ].filter(Boolean).join("\n");
+  const load = Math.round(parsed.durationMin * (parsed.rpe / 10) * (COURT_FIELD_SPORTS.has(sport) ? 1.1 : 1));
+  const { data: completed, error } = await supabase.from("completed_workouts").insert({
+    workout_id: parsed.workoutId,
+    user_id: user.id,
+    sport,
+    title: parsed.title,
+    started_at: new Date(Date.now() - parsed.durationMin * 60_000).toISOString(),
+    ended_at: new Date().toISOString(),
+    duration_min: parsed.durationMin,
+    rpe: parsed.rpe,
+    fatigue: parsed.fatigueAfter ?? null,
+    load,
+    notes,
+    completed_as_planned: parsed.completedAsPlanned ?? true,
+    fatigue_after: parsed.fatigueAfter ?? null,
+    pain_reported: parsed.painReported ?? false,
+    athlete_feedback: parsed.athleteFeedback ?? "",
+    feeling,
+    difficulty_label: difficultyLabel,
+  }).select("id").single();
+  if (error || !completed) {
+    if (error?.code === "23505") {
+      throw new Error("This prescribed workout was already logged. Duplicate saves are blocked.");
+    }
+    throw new Error(error?.message ?? "Session was not saved.");
+  }
+  if (parsed.workoutId) {
+    const { error: statusError } = await supabase
+      .from("workouts")
+      .update({ status: "completed" })
+      .eq("id", parsed.workoutId)
+      .eq("user_id", user.id);
+    if (statusError) throw new Error(statusError.message || "Workout status was not updated.");
+  }
+  if (parsed.painReported) {
+    await supabase.from("notifications").insert({
+      user_id: user.id,
+      kind: "recovery",
+      title: "Pain reported after training",
+      body: "Tamreen will keep upcoming recommendations conservative. Seek professional care if pain persists or worsens.",
+      href: "/recovery",
+    });
+  }
+  try {
+    await maybeProposePostLogAdaptation(supabase, user.id, {
+      sport,
+      title: parsed.title,
+      durationMin: parsed.durationMin,
+      rpe: parsed.rpe,
+      completedAsPlanned: parsed.completedAsPlanned ?? true,
+      painReported: parsed.painReported,
+      partial: !(parsed.completedAsPlanned ?? true),
+    });
+  } catch {
+    // best-effort
+  }
+  revalidatePath("/home");
+  revalidatePath("/records");
+  revalidatePath("/plan");
+  return { ok: true, id: completed.id };
 }
 
 export async function logRecovery(input: {
