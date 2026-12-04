@@ -1357,6 +1357,17 @@ function templatesFor(ctx: AthleteContext, phase: Phase, weekIndex: number): Tem
   return pickWeekTemplates(ctx, items, weekIndex);
 }
 
+function sportFrequencyFor(ctx: AthleteContext, sport: Sport | string): SportFrequencyContext | null {
+  const key = sport === "brick" ? "running" : sport;
+  return (ctx.sportFrequencies ?? []).find((row) => row.sport === key) ?? null;
+}
+
+function sportPinnedDays(freq: SportFrequencyContext | null): number[] | null {
+  if (!freq?.preferredDays?.length) return null;
+  const days = [...new Set(freq.preferredDays.filter((day) => day >= 0 && day <= 6))].sort((a, b) => a - b);
+  return days.length ? days : null;
+}
+
 function placeTemplates(ctx: AthleteContext, weekStart: string, templates: Template[], phase: Phase, weekIndex: number): PlannedSession[] {
   const days = (ctx.preferredDays.length ? ctx.preferredDays : [1, 2, 3, 4, 5, 6])
     .filter((day) => day >= 0 && day <= 6)
@@ -1370,11 +1381,18 @@ function placeTemplates(ctx: AthleteContext, weekStart: string, templates: Templ
   const counts = new Map<string, number>();
   const placed: PlannedSession[] = [];
 
-  const take = (template: Template, prefer: (date: string) => number): string | null => {
-    const choices = pool.filter((date) => {
-      if ((counts.get(date) ?? 0) >= maxPerDay) return false;
-      return !placed.some((session) => session.date === date && sameDayClash(template, session));
-    });
+  const openChoices = (template: Template, dates: string[]) => dates.filter((date) => {
+    if ((counts.get(date) ?? 0) >= maxPerDay) return false;
+    return !placed.some((session) => session.date === date && sameDayClash(template, session));
+  });
+
+  const take = (template: Template, prefer: (date: string) => number, pinned: number[] | null, strict: boolean): string | null => {
+    const pinnedPool = pinned
+      ? pool.filter((date) => pinned.includes(weekday(date)))
+      : pool;
+    // Prefer pinned weekdays. Soft pins may spill; strict fixed days stay on the athlete's choices.
+    let choices = openChoices(template, pinnedPool);
+    if (!choices.length && pinned && !strict) choices = openChoices(template, pool);
     if (!choices.length) return null;
     choices.sort((a, b) => prefer(b) - prefer(a) || a.localeCompare(b));
     return choices[0];
@@ -1390,6 +1408,9 @@ function placeTemplates(ctx: AthleteContext, weekStart: string, templates: Templ
     return Number(servesGoal(ctx, b.sport)) - Number(servesGoal(ctx, a.sport));
   });
   for (const template of ordered) {
+    const freq = sportFrequencyFor(ctx, template.sport);
+    const pinned = sportPinnedDays(freq);
+    const strict = Boolean(freq?.strictAvailability) || (freq?.mode === "fixed" && Boolean(pinned?.length));
     const date = take(template, (candidate) => {
       let score = 0;
       const neighbors = placed.filter((session) => Math.abs(daysBetween(session.date, candidate)) === 1);
@@ -1410,9 +1431,10 @@ function placeTemplates(ctx: AthleteContext, weekStart: string, templates: Templ
       if (template.title === "Long run" && (weekday(candidate) === 6 || weekday(candidate) === 0)) score += 3;
       if (template.sport === "brick" && weekday(candidate) >= 5) score += 2;
       if (template.sport === "swimming") score += 1;
+      if (pinned?.includes(weekday(candidate))) score += strict ? 12 : 6;
       score -= Math.abs(daysBetween(pool[0] ?? candidate, candidate)) * 0.01;
       return score;
-    });
+    }, pinned, strict);
     if (!date) continue;
     counts.set(date, (counts.get(date) ?? 0) + 1);
     const durationMin = durationFor(ctx, phase, template.share);
