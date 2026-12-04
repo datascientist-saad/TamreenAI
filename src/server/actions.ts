@@ -972,6 +972,10 @@ export async function logStrength(input: {
   fatigueAfter?: number | null;
   painReported?: boolean;
   athleteFeedback?: string;
+  feeling?: string | null;
+  difficultyLabel?: string | null;
+  sorenessAreas?: string[];
+  painAreas?: string[];
 }) {
   const { supabase, user } = await limit("log_strength", 60, 3600);
   const sets = z.array(setSchema).min(1).parse(input.sets);
@@ -983,21 +987,40 @@ export async function logStrength(input: {
     input.athleteFeedback ? `Feedback: ${input.athleteFeedback}` : "",
     input.painReported ? "Pain or discomfort reported after the session." : "",
   ].filter(Boolean).join("\n");
+  let sport: string = "strength";
   if (input.workoutId) {
-    const { data: existingLog } = await supabase
-      .from("completed_workouts")
-      .select("id")
-      .eq("workout_id", input.workoutId)
-      .eq("user_id", user.id)
-      .maybeSingle();
+    const [{ data: existingLog }, { data: planned }] = await Promise.all([
+      supabase
+        .from("completed_workouts")
+        .select("id")
+        .eq("workout_id", input.workoutId)
+        .eq("user_id", user.id)
+        .maybeSingle(),
+      supabase
+        .from("workouts")
+        .select("sport")
+        .eq("id", input.workoutId)
+        .eq("user_id", user.id)
+        .maybeSingle(),
+    ]);
     if (existingLog) {
       throw new Error("This prescribed workout was already logged. Open results to edit instead of saving twice.");
     }
+    if (planned?.sport === "strength" || planned?.sport === "bodybuilding") {
+      sport = planned.sport;
+    }
   }
+  const feeling = input.feeling === "exhausted" || input.feeling === "okay" || input.feeling === "good" || input.feeling === "great"
+    ? input.feeling
+    : null;
+  const difficultyLabel = input.difficultyLabel === "easy" || input.difficultyLabel === "moderate"
+    || input.difficultyLabel === "hard" || input.difficultyLabel === "very_hard"
+    ? input.difficultyLabel
+    : null;
   const { data: completed, error } = await supabase.from("completed_workouts").insert({
     workout_id: input.workoutId,
     user_id: user.id,
-    sport: "strength",
+    sport,
     title: input.title,
     started_at: started.toISOString(),
     ended_at: new Date().toISOString(),
@@ -1010,6 +1033,10 @@ export async function logStrength(input: {
     fatigue_after: input.fatigueAfter ?? null,
     pain_reported: input.painReported ?? false,
     athlete_feedback: input.athleteFeedback ?? "",
+    feeling,
+    difficulty_label: difficultyLabel,
+    soreness_areas: input.sorenessAreas ?? [],
+    pain_areas: input.painAreas ?? [],
   }).select("id").single();
   if (error || !completed) {
     if (error?.code === "23505") {
@@ -1054,7 +1081,7 @@ export async function logStrength(input: {
   await recordLiftPrs(supabase, user.id, sets);
   await refreshScores(supabase, user.id);
   await maybeProposePostLogAdaptation(supabase, user.id, {
-    sport: "strength",
+    sport,
     title: input.title,
     durationMin: Math.max(20, sets.length * 3),
     rpe: input.rpe,

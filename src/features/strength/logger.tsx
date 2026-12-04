@@ -13,8 +13,8 @@ export interface LoggerExercise {
   id: string | null;
   name: string;
   sets: number;
-  reps: string;
-  why: string;
+  reps: string | null;
+  why: string | null;
   last: { weightKg: number; reps: number } | null;
   /** Prescribed weight suggestion when available (kg). */
   prescribedWeightKg?: number | null;
@@ -35,8 +35,8 @@ interface DraftSet {
   confirmed: boolean;
 }
 
-function parseRepTarget(reps: string): number {
-  const match = reps.match(/(\d+)/);
+function parseRepTarget(reps: string | null | undefined): number {
+  const match = String(reps ?? "").match(/(\d+)/);
   return match ? Number(match[1]) : 8;
 }
 
@@ -44,10 +44,11 @@ function buildPrefillSets(exercises: LoggerExercise[]): DraftSet[] {
   const rows: DraftSet[] = [];
   for (const exercise of exercises) {
     const targetReps = parseRepTarget(exercise.reps);
+    const setCount = Number.isFinite(exercise.sets) && exercise.sets > 0 ? Math.floor(exercise.sets) : 1;
     const weight = exercise.prescribedWeightKg
       ?? exercise.last?.weightKg
       ?? (exercise.last ? Math.round((exercise.last.weightKg * 1.025) / 2.5) * 2.5 : 0);
-    for (let setNumber = 1; setNumber <= exercise.sets; setNumber += 1) {
+    for (let setNumber = 1; setNumber <= setCount; setNumber += 1) {
       rows.push({
         exerciseName: exercise.name,
         exerciseId: exercise.id,
@@ -132,7 +133,8 @@ export function StrengthLogger({
       cancelled = true;
       window.cancelAnimationFrame(frame);
     };
-  }, [workoutId, exercises]);
+  // Depend on length/identity stamp — not the array reference — to avoid remount loops.
+  }, [workoutId, exercises.length]);
 
   useEffect(() => {
     if (!ready || !workoutId) return;
@@ -258,6 +260,10 @@ export function StrengthLogger({
         fatigueAfter: feedback.fatigueAfter,
         painReported: feedback.painReported,
         athleteFeedback: feedback.athleteFeedback,
+        feeling: feedback.feeling,
+        difficultyLabel: feedback.difficultyLabel,
+        sorenessAreas: feedback.sorenessAreas,
+        painAreas: feedback.painAreas,
       });
       if (workoutId) clearActiveWorkout(workoutId);
       window.dispatchEvent(new Event("tamreen-active-workout"));
@@ -307,7 +313,7 @@ export function StrengthLogger({
           <p className="eyebrow">Current exercise</p>
           <h2 className="mt-1 text-xl font-bold">{active.name}</h2>
           <p className="metric mt-1 text-sm text-muted">
-            Prescribed {active.sets} × {active.reps}
+            Prescribed {active.sets || "—"} × {active.reps || "—"}
             {active.prescribedWeightKg != null ? ` @ ${kgToDisplay(active.prescribedWeightKg, weightUnit)}` : ""}
             {active.last ? ` · Previous ${kgToDisplay(active.last.weightKg, weightUnit)} × ${active.last.reps}` : ""}
           </p>

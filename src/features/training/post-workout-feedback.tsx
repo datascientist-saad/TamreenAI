@@ -34,7 +34,6 @@ export function PostWorkoutFeedback({ concise = true }: { concise?: boolean }) {
           <option value="very_hard">Very hard</option>
         </select>
       </label>
-      <input type="hidden" name="difficulty" id="difficulty-mirror" value="5" />
       <label>
         How do you feel?
         <select name="feeling" defaultValue="okay">
@@ -50,7 +49,7 @@ export function PostWorkoutFeedback({ concise = true }: { concise?: boolean }) {
           <input name="fatigueAfter" inputMode="numeric" defaultValue="3" min={1} max={5} />
         </label>
       ) : (
-        <input type="hidden" name="fatigueAfter" value="3" />
+        <input type="hidden" name="fatigueAfter" defaultValue="3" />
       )}
       <label className="flex items-center gap-2 font-medium">
         <input
@@ -102,9 +101,7 @@ export function feedbackFromForm(formData: FormData) {
   const painAreas = formData.getAll("painAreas").map(String).filter(Boolean);
   return {
     completedAsPlanned: formData.get("completedAsPlanned") === "on",
-    difficulty: formData.get("difficulty")
-      ? Number(formData.get("difficulty"))
-      : (labelToScore[difficultyLabel] ?? null),
+    difficulty: labelToScore[difficultyLabel] ?? null,
     difficultyLabel: difficultyLabel || null,
     feeling: String(formData.get("feeling") || "") || null,
     fatigueAfter: formData.get("fatigueAfter") ? Number(formData.get("fatigueAfter")) : null,
