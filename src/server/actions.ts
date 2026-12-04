@@ -81,6 +81,24 @@ function refreshTraining() {
   safeRevalidate("/conflicts");
 }
 
+/** Soft-delete a planned session that would collide with workouts_one_planned_title. */
+async function clearPlannedWorkoutConflict(
+  supabase: Database,
+  userId: string,
+  key: { date: string; sport: string; title: string },
+) {
+  const { error } = await supabase
+    .from("workouts")
+    .update({ deleted_at: new Date().toISOString() })
+    .eq("user_id", userId)
+    .eq("scheduled_date", key.date)
+    .eq("sport", key.sport)
+    .eq("title", key.title)
+    .eq("status", "planned")
+    .is("deleted_at", null);
+  return error?.message ?? null;
+}
+
 function refreshProfile() {
   safeRevalidate("/profile", "layout");
   safeRevalidate("/home", "layout");
@@ -674,7 +692,28 @@ async function writePlan(supabase: Database, userId: string, options: { status?:
       event_id: eventId,
     };
   });
-  const { data: workouts, error: workoutError } = await supabase.from("workouts").insert(workoutRows).select("id, structure");
+  // Exact-key clear covers races where another request re-inserted planned rows
+  // between the broad soft-delete above and this insert.
+  for (const row of workoutRows) {
+    const conflict = await clearPlannedWorkoutConflict(supabase, userId, {
+      date: row.scheduled_date,
+      sport: row.sport,
+      title: row.title,
+    });
+    if (conflict) return { ok: false as const, message: conflict };
+  }
+  let { data: workouts, error: workoutError } = await supabase.from("workouts").insert(workoutRows).select("id, structure");
+  if (workoutError?.message?.includes("workouts_one_planned_title")) {
+    for (const row of workoutRows) {
+      const conflict = await clearPlannedWorkoutConflict(supabase, userId, {
+        date: row.scheduled_date,
+        sport: row.sport,
+        title: row.title,
+      });
+      if (conflict) return { ok: false as const, message: conflict };
+    }
+    ({ data: workouts, error: workoutError } = await supabase.from("workouts").insert(workoutRows).select("id, structure"));
+  }
   if (workoutError) return { ok: false as const, message: workoutError.message };
   const byKey = new Map((workouts ?? []).map((workout) => [Number((workout.structure as { clientKey?: number }).clientKey), workout.id]));
   const exerciseRows = sessions.flatMap((session, index) => {
@@ -875,7 +914,13 @@ export async function respondToRecommendation(id: string, accept: boolean) {
   const changes = (row.proposed_changes ?? []) as Array<{ date: string; title: string; sport: Sport; durationMin: number; intensity: Intensity; why: string }>;
   for (const change of changes) {
     if (!change.sport || !change.date || !change.title || !change.durationMin || !change.intensity) continue;
-    await supabase.from("workouts").insert({
+    const conflict = await clearPlannedWorkoutConflict(supabase, user.id, {
+      date: change.date,
+      sport: change.sport,
+      title: change.title,
+    });
+    if (conflict) throw new Error(conflict);
+    const { error: insertError } = await supabase.from("workouts").insert({
       user_id: user.id,
       scheduled_date: change.date,
       sport: change.sport,
@@ -888,6 +933,7 @@ export async function respondToRecommendation(id: string, accept: boolean) {
       why_text: change.why,
       status: "planned",
     });
+    if (insertError) throw new Error(insertError.message);
   }
   await supabase.from("ai_recommendations").update({ status: "accepted" }).eq("id", id);
   await supabase.from("notifications").insert({
@@ -2420,7 +2466,7 @@ async function runEventAwareRecalculation(
       const { data: existingSession } = await existingQuery.maybeSingle();
       if (existingSession) {
         if (!isEvent && isPostRecovery) {
-          await supabase.from("workouts").update({
+          const { error: updateError } = await supabase.from("workouts").update({
             title: proposed.title,
             sport: proposed.sport,
             duration_min: proposed.durationMin,
@@ -2429,10 +2475,17 @@ async function runEventAwareRecalculation(
             why_text: proposed.why ?? row.explanation,
             updated_at: new Date().toISOString(),
           }).eq("id", existingSession.id).eq("user_id", userId).neq("status", "completed");
+          if (updateError) return { ok: false as const, message: updateError.message };
         }
         continue;
       }
-      await supabase.from("workouts").insert({
+      const conflict = await clearPlannedWorkoutConflict(supabase, userId, {
+        date: proposed.date,
+        sport: proposed.sport,
+        title: proposed.title,
+      });
+      if (conflict) return { ok: false as const, message: conflict };
+      const { error: insertError } = await supabase.from("workouts").insert({
         user_id: userId,
         scheduled_date: proposed.date,
         sport: proposed.sport,
@@ -2454,6 +2507,7 @@ async function runEventAwareRecalculation(
           supportsEventIds: [input.eventId],
         },
       });
+      if (insertError) return { ok: false as const, message: insertError.message };
     }
   }
 
