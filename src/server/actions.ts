@@ -937,6 +937,17 @@ export async function logStrength(input: {
     input.athleteFeedback ? `Feedback: ${input.athleteFeedback}` : "",
     input.painReported ? "Pain or discomfort reported after the session." : "",
   ].filter(Boolean).join("\n");
+  if (input.workoutId) {
+    const { data: existingLog } = await supabase
+      .from("completed_workouts")
+      .select("id")
+      .eq("workout_id", input.workoutId)
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (existingLog) {
+      throw new Error("This prescribed workout was already logged. Open results to edit instead of saving twice.");
+    }
+  }
   const { data: completed, error } = await supabase.from("completed_workouts").insert({
     workout_id: input.workoutId,
     user_id: user.id,
@@ -954,7 +965,12 @@ export async function logStrength(input: {
     pain_reported: input.painReported ?? false,
     athlete_feedback: input.athleteFeedback ?? "",
   }).select("id").single();
-  if (error || !completed) throw new Error(error?.message ?? "Workout was not saved.");
+  if (error || !completed) {
+    if (error?.code === "23505") {
+      throw new Error("This prescribed workout was already logged. Duplicate saves are blocked.");
+    }
+    throw new Error(error?.message ?? "Workout was not saved.");
+  }
   if (input.painReported) {
     await supabase.from("notifications").insert({
       user_id: user.id,
@@ -991,9 +1007,98 @@ export async function logStrength(input: {
   }
   await recordLiftPrs(supabase, user.id, sets);
   await refreshScores(supabase, user.id);
+  await maybeProposePostLogAdaptation(supabase, user.id, {
+    sport: "strength",
+    title: input.title,
+    durationMin: Math.max(20, sets.length * 3),
+    rpe: input.rpe,
+    strengthVolumeKg: volume,
+    setsCompleted: sets.filter((set) => !set.warmup).length,
+    exerciseSlugs: sets.map((set) => set.exerciseName),
+    completedAsPlanned: input.completedAsPlanned ?? true,
+    painReported: input.painReported,
+    partial: !(input.completedAsPlanned ?? true),
+  });
   revalidatePath("/home");
   revalidatePath("/records");
+  revalidatePath("/plan");
   return { ok: true, volume };
+}
+
+async function maybeProposePostLogAdaptation(
+  supabase: Awaited<ReturnType<typeof requireUser>>["supabase"],
+  userId: string,
+  input: {
+    sport: string;
+    title: string;
+    intensity?: string;
+    durationMin?: number | null;
+    rpe?: number | null;
+    distanceM?: number | null;
+    strengthVolumeKg?: number | null;
+    setsCompleted?: number | null;
+    setsPrescribed?: number | null;
+    exerciseSlugs?: string[];
+    completedAsPlanned?: boolean;
+    painReported?: boolean;
+    skipped?: boolean;
+    partial?: boolean;
+  },
+) {
+  const { adaptationCopy, evaluatePostWorkoutAdaptation } = await import("@/services/training/adapt-after-log");
+  const decision = evaluatePostWorkoutAdaptation(input);
+  if (!decision.adapt) return;
+
+  // Persist normalized load for recovery estimates (non-blocking best effort).
+  await supabase.from("session_load_records").insert({
+    user_id: userId,
+    sport: input.sport,
+    session_date: new Date().toISOString().slice(0, 10),
+    muscular_load: decision.load.muscular,
+    cardiovascular_load: decision.load.cardiovascular,
+    mechanical_load: decision.load.mechanical,
+    systemic_load: decision.load.systemic,
+    source: "actual",
+    confidence: decision.load.confidence,
+  });
+
+  const body = adaptationCopy({
+    completedTitle: input.title,
+    reason: decision.explanation,
+  });
+
+  if (decision.major) {
+    await supabase.from("ai_recommendations").insert({
+      user_id: userId,
+      kind: "plan_adjustment",
+      title: "Training plan review after workout",
+      body,
+      status: "pending",
+      factors: decision.load.notes.map((detail) => ({ label: "load", detail })),
+      proposed_changes: [{
+        reason: decision.reason,
+        impact: "Upcoming sessions only. Completed history stays unchanged.",
+        detail: body,
+      }],
+    });
+    await supabase.from("notifications").insert({
+      user_id: userId,
+      kind: "plan_adjustment",
+      title: "Review suggested plan change",
+      body,
+      href: "/home",
+    });
+    return;
+  }
+
+  // Minor adaptations: notify without forcing a rebuild; existing engines stay in charge.
+  await supabase.from("notifications").insert({
+    user_id: userId,
+    kind: "plan_adjustment",
+    title: "Plan noted your session",
+    body,
+    href: "/plan",
+  });
 }
 
 async function recordLiftPrs(

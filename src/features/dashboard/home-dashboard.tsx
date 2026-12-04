@@ -391,13 +391,14 @@ export function HomeDashboard({
                 intensity={nextWorkout.intensity}
                 status={nextWorkout.status}
                 objective={nextWorkout.objective}
-                href={withReturnTo(`/train/${nextWorkout.id}`, todayReturn)}
+                returnTo={todayReturn}
+                showLogActions={!(todayEvent || nextWorkout.intensity === "race")}
                 actionLabel={
                   nextWorkout.status === "completed"
-                    ? "View"
+                    ? "View Results"
                     : nextWorkout.camera
                       ? "Start · camera"
-                      : "Start"
+                      : undefined
                 }
               />
             ) : null}
@@ -405,20 +406,17 @@ export function HomeDashboard({
               <ul className="app-card divide-y divide-line px-1">
                 {orderedToday.filter((w) => w.id !== nextWorkout?.id).map((workout) => (
                   <li key={workout.id}>
-                    <Link
-                      href={withReturnTo(`/train/${workout.id}`, todayReturn)}
-                      className="flex min-h-11 items-center gap-3 px-2 py-2 transition-colors hover:bg-elevated"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-semibold">{workout.title}</span>
-                        <span className="caption">
-                          {sportLabel(workout.sport)}
-                          {workout.duration_min != null ? ` · ${formatDuration(workout.duration_min)}` : ""}
-                          {workout.status === "completed" ? " · Done" : ""}
-                        </span>
-                      </span>
-                      <ChevronRight size={14} className="shrink-0 text-muted" aria-hidden />
-                    </Link>
+                    <WorkoutCard
+                      id={workout.id}
+                      sport={workout.sport}
+                      title={workout.title}
+                      durationMin={workout.duration_min}
+                      intensity={workout.intensity}
+                      status={workout.status}
+                      returnTo={todayReturn}
+                      compact
+                      showLogActions={!(todayEvent || workout.intensity === "race")}
+                    />
                   </li>
                 ))}
               </ul>

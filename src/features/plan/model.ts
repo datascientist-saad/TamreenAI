@@ -139,6 +139,7 @@ export function statusLabel(status: string): string {
   if (status === "missed") return "Missed";
   if (status === "completed") return "Done";
   if (status === "moved") return "Moved";
+  if (status === "in_progress") return "In progress";
   return "Scheduled";
 }
 

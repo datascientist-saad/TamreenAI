@@ -2,9 +2,10 @@
 
 import { startTransition, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Timer } from "lucide-react";
+import { Check, Plus, Timer } from "lucide-react";
 import { clearActiveWorkout, readActiveWorkout, writeActiveWorkout } from "@/lib/active-workout";
 import { displayToKg, kgToDisplay } from "@/lib/utils";
+import { isMetricVisible, type DetailLevel, type ExperienceTier } from "@/services/training/logging-disclosure";
 import { PostWorkoutFeedback, feedbackFromForm } from "@/features/training/post-workout-feedback";
 import { logStrength } from "@/server/actions";
 
@@ -15,11 +16,14 @@ export interface LoggerExercise {
   reps: string;
   why: string;
   last: { weightKg: number; reps: number } | null;
+  /** Prescribed weight suggestion when available (kg). */
+  prescribedWeightKg?: number | null;
 }
 
 interface DraftSet {
   exerciseName: string;
   exerciseId: string | null;
+  setNumber: number;
   reps: number;
   weightKg: number;
   rpe: number | null;
@@ -28,6 +32,39 @@ interface DraftSet {
   tempo: string | null;
   warmup: boolean;
   notes: string;
+  confirmed: boolean;
+}
+
+function parseRepTarget(reps: string): number {
+  const match = reps.match(/(\d+)/);
+  return match ? Number(match[1]) : 8;
+}
+
+function buildPrefillSets(exercises: LoggerExercise[]): DraftSet[] {
+  const rows: DraftSet[] = [];
+  for (const exercise of exercises) {
+    const targetReps = parseRepTarget(exercise.reps);
+    const weight = exercise.prescribedWeightKg
+      ?? exercise.last?.weightKg
+      ?? (exercise.last ? Math.round((exercise.last.weightKg * 1.025) / 2.5) * 2.5 : 0);
+    for (let setNumber = 1; setNumber <= exercise.sets; setNumber += 1) {
+      rows.push({
+        exerciseName: exercise.name,
+        exerciseId: exercise.id,
+        setNumber,
+        reps: exercise.last?.reps ?? targetReps,
+        weightKg: weight,
+        rpe: null,
+        rir: null,
+        restSeconds: null,
+        tempo: null,
+        warmup: false,
+        notes: "",
+        confirmed: false,
+      });
+    }
+  }
+  return rows;
 }
 
 export function StrengthLogger({
@@ -35,11 +72,17 @@ export function StrengthLogger({
   title,
   exercises,
   weightUnit,
+  mode = "start",
+  experience = "intermediate",
+  detailOverride = null,
 }: {
   workoutId: string | null;
   title: string;
   exercises: LoggerExercise[];
   weightUnit: "kg" | "lb";
+  mode?: "start" | "log" | "finish";
+  experience?: ExperienceTier;
+  detailOverride?: DetailLevel | null;
 }) {
   const router = useRouter();
   const [activeIndex, setActiveIndex] = useState(0);
@@ -47,7 +90,12 @@ export function StrengthLogger({
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [finishing, setFinishing] = useState(false);
+  const [finishing, setFinishing] = useState(mode === "log" || mode === "finish");
+  const [expandedMetrics, setExpandedMetrics] = useState(false);
+  const [restFor, setRestFor] = useState<number | null>(null);
+
+  const showAdvanced = (metric: "rpe" | "rir" | "rest" | "tempo" | "notes") =>
+    isMetricVisible("strength", metric, experience, { override: detailOverride, expanded: expandedMetrics });
 
   useEffect(() => {
     let cancelled = false;
@@ -57,10 +105,26 @@ export function StrengthLogger({
         if (workoutId) {
           const draft = readActiveWorkout();
           if (draft && draft.workoutId === workoutId && draft.sets.length) {
-            setSets(draft.sets);
+            setSets(draft.sets.map((set, index) => ({
+              exerciseName: set.exerciseName,
+              exerciseId: set.exerciseId,
+              setNumber: index + 1,
+              reps: set.reps,
+              weightKg: set.weightKg,
+              rpe: set.rpe,
+              rir: set.rir,
+              restSeconds: set.restSeconds,
+              tempo: set.tempo,
+              warmup: set.warmup,
+              notes: set.notes,
+              confirmed: true,
+            })));
             setActiveIndex(Math.min(draft.activeIndex, Math.max(0, exercises.length - 1)));
+            setReady(true);
+            return;
           }
         }
+        setSets(buildPrefillSets(exercises));
         setReady(true);
       });
     });
@@ -68,11 +132,12 @@ export function StrengthLogger({
       cancelled = true;
       window.cancelAnimationFrame(frame);
     };
-  }, [workoutId, exercises.length]);
+  }, [workoutId, exercises]);
 
   useEffect(() => {
     if (!ready || !workoutId) return;
-    if (sets.length === 0) {
+    const confirmed = sets.filter((set) => set.confirmed);
+    if (confirmed.length === 0) {
       clearActiveWorkout(workoutId);
       window.dispatchEvent(new Event("tamreen-active-workout"));
       return;
@@ -81,47 +146,94 @@ export function StrengthLogger({
       workoutId,
       title,
       activeIndex,
-      sets,
+      sets: confirmed.map(({ exerciseName, exerciseId, reps, weightKg, rpe, rir, restSeconds, tempo, warmup, notes }) => ({
+        exerciseName,
+        exerciseId,
+        reps,
+        weightKg,
+        rpe,
+        rir,
+        restSeconds,
+        tempo,
+        warmup,
+        notes,
+      })),
       updatedAt: new Date().toISOString(),
     });
     window.dispatchEvent(new Event("tamreen-active-workout"));
   }, [activeIndex, ready, sets, title, workoutId]);
+
+  useEffect(() => {
+    if (restFor == null || restFor <= 0) return;
+    const timer = window.setTimeout(() => setRestFor((value) => (value == null ? null : value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [restFor]);
+
   const volume = useMemo(
-    () => sets.reduce((sum, set) => sum + (set.warmup ? 0 : set.reps * set.weightKg), 0),
+    () => sets.reduce((sum, set) => sum + (set.warmup || !set.confirmed ? 0 : set.reps * set.weightKg), 0),
     [sets],
   );
   const active = exercises[activeIndex] ?? exercises[0];
-  const doneForActive = sets.filter((set) => set.exerciseName === active?.name && !set.warmup).length;
-  const recommended = active?.last
-    ? Math.round((active.last.weightKg * 1.025) / 2.5) * 2.5
-    : null;
+  const activeSets = sets.filter((set) => set.exerciseName === active?.name);
+  const doneForActive = activeSets.filter((set) => set.confirmed && !set.warmup).length;
 
-  function addSet(formData: FormData) {
-    const name = String(formData.get("exercise") || active?.name || "");
-    const exercise = exercises.find((item) => item.name === name) ?? exercises[0];
-    const displayWeight = Number(formData.get("weight") || 0);
-    const reps = Number(formData.get("reps") || 0);
-    if (!exercise || !Number.isFinite(reps) || reps <= 0) return;
-    setSets((current) => [
-      ...current,
-      {
-        exerciseName: exercise.name,
-        exerciseId: exercise.id,
-        reps,
-        weightKg: Math.round(displayToKg(displayWeight, weightUnit) * 10) / 10,
-        rpe: formData.get("rpe") ? Number(formData.get("rpe")) : null,
-        rir: formData.get("rir") ? Number(formData.get("rir")) : null,
-        restSeconds: formData.get("rest") ? Number(formData.get("rest")) : null,
-        tempo: String(formData.get("tempo") || "") || null,
-        warmup: formData.get("warmup") === "on",
-        notes: String(formData.get("notes") || ""),
-      },
-    ]);
+  function updateSet(indexInAll: number, patch: Partial<DraftSet>) {
+    setSets((current) => {
+      const next = current.map((set, index) => (index === indexInAll ? { ...set, ...patch } : set));
+      const changed = next[indexInAll];
+      if (!changed || !patch.confirmed) return next;
+      // Copy confirmed weight/reps forward to subsequent unconfirmed sets of the same exercise.
+      return next.map((set, index) => {
+        if (index <= indexInAll) return set;
+        if (set.exerciseName !== changed.exerciseName || set.confirmed || set.warmup) return set;
+        return {
+          ...set,
+          weightKg: changed.weightKg,
+          reps: changed.reps,
+        };
+      });
+    });
+  }
+
+  function confirmAsPrescribed() {
+    setSets((current) => current.map((set) => ({ ...set, confirmed: true })));
+    setFinishing(true);
+  }
+
+  function addSetForActive() {
+    if (!active) return;
+    setSets((current) => {
+      const existing = current.filter((set) => set.exerciseName === active.name);
+      const last = existing[existing.length - 1];
+      return [
+        ...current,
+        {
+          exerciseName: active.name,
+          exerciseId: active.id,
+          setNumber: existing.length + 1,
+          reps: last?.reps ?? parseRepTarget(active.reps),
+          weightKg: last?.weightKg ?? active.last?.weightKg ?? 0,
+          rpe: null,
+          rir: null,
+          restSeconds: null,
+          tempo: null,
+          warmup: false,
+          notes: "",
+          confirmed: false,
+        },
+      ];
+    });
   }
 
   async function save(formData: FormData) {
     setPending(true);
     setError(null);
+    const confirmed = sets.filter((set) => set.confirmed);
+    if (!confirmed.length) {
+      setError("Confirm at least one set before saving.");
+      setPending(false);
+      return;
+    }
     try {
       const feedback = feedbackFromForm(formData);
       await logStrength({
@@ -130,7 +242,18 @@ export function StrengthLogger({
         rpe: Number(formData.get("sessionRpe") || feedback.difficulty || 7),
         fatigue: Number(formData.get("fatigue") || 5),
         notes: String(formData.get("sessionNotes") || ""),
-        sets,
+        sets: confirmed.map(({ exerciseName, exerciseId, reps, weightKg, rpe, rir, restSeconds, tempo, warmup, notes }) => ({
+          exerciseName,
+          exerciseId,
+          reps,
+          weightKg,
+          rpe,
+          rir,
+          restSeconds,
+          tempo,
+          warmup,
+          notes,
+        })),
         completedAsPlanned: feedback.completedAsPlanned,
         fatigueAfter: feedback.fatigueAfter,
         painReported: feedback.painReported,
@@ -150,19 +273,27 @@ export function StrengthLogger({
 
   return (
     <div className="grid gap-4">
+      {mode === "log" ? (
+        <div className="app-card grid gap-3 p-4">
+          <h2 className="text-lg font-bold">Log prescribed workout</h2>
+          <p className="text-sm text-muted">
+            Exercises are loaded from your plan. Confirm as prescribed, or edit only what changed. Prescribed targets stay separate from what you log.
+          </p>
+          <button className="btn btn-primary min-h-11" type="button" onClick={confirmAsPrescribed}>
+            Completed as prescribed
+          </button>
+        </div>
+      ) : null}
+
       <div className="flex gap-1.5 overflow-x-auto pb-1">
         {exercises.map((exercise, index) => {
-          const logged = sets.some((set) => set.exerciseName === exercise.name && !set.warmup);
+          const logged = sets.some((set) => set.exerciseName === exercise.name && set.confirmed && !set.warmup);
           return (
             <button
               key={exercise.name}
               type="button"
               onClick={() => setActiveIndex(index)}
-              className={
-                index === activeIndex
-                  ? "btn btn-primary btn-sm shrink-0"
-                  : "btn btn-ghost btn-sm shrink-0"
-              }
+              className={index === activeIndex ? "btn btn-primary btn-sm shrink-0 min-h-11" : "btn btn-ghost btn-sm shrink-0 min-h-11"}
             >
               {logged ? <Check size={14} strokeWidth={2} aria-hidden /> : null}
               {index + 1}. {exercise.name}
@@ -176,20 +307,135 @@ export function StrengthLogger({
           <p className="eyebrow">Current exercise</p>
           <h2 className="mt-1 text-xl font-bold">{active.name}</h2>
           <p className="metric mt-1 text-sm text-muted">
-            Target {active.sets} × {active.reps}
-            {active.last ? ` · Last ${kgToDisplay(active.last.weightKg, weightUnit)} × ${active.last.reps}` : ""}
+            Prescribed {active.sets} × {active.reps}
+            {active.prescribedWeightKg != null ? ` @ ${kgToDisplay(active.prescribedWeightKg, weightUnit)}` : ""}
+            {active.last ? ` · Previous ${kgToDisplay(active.last.weightKg, weightUnit)} × ${active.last.reps}` : ""}
           </p>
-          {recommended != null ? (
-            <p className="mt-1 text-sm">
-              Suggested <span className="metric font-bold">{kgToDisplay(recommended, weightUnit)}</span>
-              <span className="text-muted"> (+2.5% from last working set)</span>
-            </p>
-          ) : null}
         </div>
 
         <div className="flex items-center gap-2 rounded-[var(--radius-sm)] bg-elevated px-3 py-2 text-sm">
           <Timer size={16} className="text-maroon" strokeWidth={1.75} aria-hidden />
-          <span className="font-semibold">{doneForActive}/{active.sets} working sets logged</span>
+          <span className="font-semibold">{doneForActive}/{active.sets} working sets confirmed</span>
+          {restFor != null && restFor > 0 ? <span className="ml-auto metric">Rest {restFor}s</span> : null}
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[28rem] text-sm">
+            <thead>
+              <tr className="text-left text-muted">
+                <th className="px-1 py-2 font-semibold">Set</th>
+                <th className="px-1 py-2 font-semibold">Previous</th>
+                <th className="px-1 py-2 font-semibold">Weight</th>
+                <th className="px-1 py-2 font-semibold">Reps</th>
+                <th className="px-1 py-2 font-semibold">Done</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activeSets.map((set) => {
+                const indexInAll = sets.findIndex((row) => row === set);
+                return (
+                  <tr key={`${set.exerciseName}-${set.setNumber}-${indexInAll}`} className={set.confirmed ? "bg-success-soft/40" : undefined}>
+                    <td className="px-1 py-2 font-semibold">{set.warmup ? "WU" : set.setNumber}</td>
+                    <td className="px-1 py-2 text-muted">
+                      {active.last ? `${kgToDisplay(active.last.weightKg, weightUnit)} × ${active.last.reps}` : "—"}
+                    </td>
+                    <td className="px-1 py-2">
+                      <input
+                        className="min-h-11 w-20"
+                        inputMode="decimal"
+                        aria-label={`Weight for set ${set.setNumber}`}
+                        value={kgToDisplay(set.weightKg, weightUnit)}
+                        onChange={(event) => {
+                          const display = Number(event.target.value);
+                          updateSet(indexInAll, {
+                            weightKg: Number.isFinite(display) ? Math.round(displayToKg(display, weightUnit) * 10) / 10 : 0,
+                            confirmed: false,
+                          });
+                        }}
+                      />
+                    </td>
+                    <td className="px-1 py-2">
+                      <input
+                        className="min-h-11 w-16"
+                        inputMode="numeric"
+                        aria-label={`Reps for set ${set.setNumber}`}
+                        value={set.reps}
+                        onChange={(event) => {
+                          const reps = Number(event.target.value);
+                          updateSet(indexInAll, {
+                            reps: Number.isFinite(reps) ? reps : 0,
+                            confirmed: false,
+                          });
+                        }}
+                      />
+                    </td>
+                    <td className="px-1 py-2">
+                      <button
+                        type="button"
+                        className={cnToggle(set.confirmed)}
+                        aria-pressed={set.confirmed}
+                        aria-label={set.confirmed ? `Unconfirm set ${set.setNumber}` : `Confirm set ${set.setNumber}`}
+                        onClick={() => {
+                          const next = !set.confirmed;
+                          updateSet(indexInAll, { confirmed: next });
+                          if (next) setRestFor(set.restSeconds ?? 90);
+                        }}
+                      >
+                        <Check size={16} strokeWidth={2} aria-hidden />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {showAdvanced("rpe") || showAdvanced("rest") ? (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {showAdvanced("rpe") ? (
+              <label>RPE (optional)
+                <input
+                  inputMode="decimal"
+                  placeholder="1–10"
+                  onChange={(event) => {
+                    const value = event.target.value ? Number(event.target.value) : null;
+                    const lastUnconfirmed = [...activeSets].reverse().find((set) => !set.confirmed) ?? activeSets[activeSets.length - 1];
+                    if (!lastUnconfirmed) return;
+                    updateSet(sets.indexOf(lastUnconfirmed), { rpe: value });
+                  }}
+                />
+              </label>
+            ) : null}
+            {showAdvanced("rest") ? (
+              <label>Rest timer (sec)
+                <input
+                  inputMode="numeric"
+                  defaultValue="90"
+                  onChange={(event) => {
+                    const value = event.target.value ? Number(event.target.value) : 90;
+                    const last = activeSets[activeSets.length - 1];
+                    if (!last) return;
+                    updateSet(sets.indexOf(last), { restSeconds: value });
+                  }}
+                />
+              </label>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="flex flex-wrap gap-2">
+          <button className="btn btn-ghost min-h-11" type="button" onClick={addSetForActive}>
+            <Plus size={16} strokeWidth={1.75} aria-hidden />
+            Add set
+          </button>
+          <button
+            className="btn btn-ghost min-h-11"
+            type="button"
+            onClick={() => setExpandedMetrics((value) => !value)}
+          >
+            {expandedMetrics ? "Hide extra metrics" : "More metrics"}
+          </button>
         </div>
 
         {active.why ? (
@@ -200,58 +446,27 @@ export function StrengthLogger({
         ) : null}
       </article>
 
-      <form action={addSet} className="app-card grid gap-3 p-4 sm:grid-cols-2">
-        <input type="hidden" name="exercise" value={active.name} />
-        <label>Weight ({weightUnit})
-          <input name="weight" inputMode="decimal" required defaultValue={recommended != null ? String(kgToDisplay(recommended, weightUnit)) : undefined} />
-        </label>
-        <label>Reps
-          <input name="reps" inputMode="numeric" required defaultValue={String(Number.parseInt(active.reps, 10) || "")} />
-        </label>
-        <label>RPE<input name="rpe" inputMode="decimal" placeholder="1–10" /></label>
-        <label>Rest (sec)<input name="rest" inputMode="numeric" placeholder="90" /></label>
-        <label className="flex items-center gap-2 sm:col-span-2">
-          <input className="h-5 w-5" name="warmup" type="checkbox" />
-          Warm-up set
-        </label>
-        <button className="btn btn-primary sm:col-span-2" type="submit">Log set</button>
-      </form>
-
-      {sets.length ? (
-        <ul className="app-card divide-y divide-line">
-          {sets.map((set, index) => (
-            <li key={`${set.exerciseName}-${index}`} className="flex items-center justify-between px-4 py-2.5 text-sm">
-              <span className="min-w-0 truncate">
-                {set.warmup ? "WU" : `Set`} · {set.exerciseName}
-              </span>
-              <span className="metric shrink-0 font-bold">
-                {kgToDisplay(set.weightKg, weightUnit)} × {set.reps}
-                {set.rpe ? ` @${set.rpe}` : ""}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      <p className="caption">Working volume {Math.round(volume)} kg (stored in kg).</p>
+      <p className="caption">
+        Working volume {Math.round(volume)} kg. Suggested values are not saved as actual until you confirm a set.
+      </p>
 
       {!finishing ? (
         <div className="flex flex-wrap gap-2">
           <button
-            className="btn btn-ghost"
+            className="btn btn-ghost min-h-11"
             type="button"
-            disabled={sets.length === 0}
+            disabled={!sets.some((set) => set.confirmed)}
             onClick={() => setFinishing(true)}
           >
             Finish session
           </button>
-          {sets.length > 0 ? (
+          {sets.some((set) => set.confirmed) ? (
             <button
-              className="btn btn-ghost"
+              className="btn btn-ghost min-h-11"
               type="button"
               onClick={() => {
-                if (!window.confirm("Discard this in-progress workout? Unsaved sets will be lost.")) return;
-                setSets([]);
+                if (!window.confirm("Discard this in-progress workout? Confirmed sets will be cleared locally.")) return;
+                setSets(buildPrefillSets(exercises));
                 setActiveIndex(0);
                 if (workoutId) clearActiveWorkout(workoutId);
                 window.dispatchEvent(new Event("tamreen-active-workout"));
@@ -270,13 +485,19 @@ export function StrengthLogger({
           <PostWorkoutFeedback />
           {error ? <p className="text-sm text-danger" role="alert">{error}</p> : null}
           <div className="flex flex-wrap gap-2">
-            <button className="btn btn-primary" disabled={pending || sets.length === 0} aria-busy={pending} type="submit">
+            <button className="btn btn-primary min-h-11" disabled={pending || !sets.some((set) => set.confirmed)} aria-busy={pending} type="submit">
               {pending ? "Saving…" : "Save session"}
             </button>
-            <button className="btn btn-ghost" type="button" onClick={() => setFinishing(false)}>Keep logging</button>
+            <button className="btn btn-ghost min-h-11" type="button" onClick={() => setFinishing(false)}>Keep logging</button>
           </div>
         </form>
       )}
     </div>
   );
+}
+
+function cnToggle(on: boolean) {
+  return on
+    ? "grid h-11 w-11 place-items-center rounded-full bg-success text-white"
+    : "grid h-11 w-11 place-items-center rounded-full border border-line bg-elevated text-muted";
 }
