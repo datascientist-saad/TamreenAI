@@ -143,12 +143,89 @@ export function statusLabel(status: string): string {
   return "Scheduled";
 }
 
-export function dayHeading(date: string, today: string): string {
-  if (date === today) return "Today";
+export function dayHeading(date: string): string {
   return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", {
     weekday: "long",
     day: "numeric",
     month: "short",
     timeZone: "UTC",
   });
+}
+
+const REST_MOBILITY: Array<{ name: string; dose: string }> = [
+  { name: "Half-kneeling hip flexor stretch", dose: "30s each side" },
+  { name: "Open book rotation", dose: "6 each side" },
+  { name: "Standing calf stretch", dose: "30s each side" },
+  { name: "Supine hamstring stretch", dose: "30s each side" },
+  { name: "Doorway chest stretch", dose: "30s" },
+  { name: "Cross-body shoulder stretch", dose: "30s each side" },
+];
+
+/** Three optional mobility moves for an empty rest day. Rotates by calendar date. */
+export function restDayMobility(date: string): Array<{ name: string; dose: string }> {
+  const day = Number(date.slice(8, 10));
+  const start = Number.isFinite(day) ? day % REST_MOBILITY.length : 0;
+  return [0, 1, 2].map((offset) => REST_MOBILITY[(start + offset) % REST_MOBILITY.length]!);
+}
+
+const BLANK_CHANGE = new Set(["", "—", "-", "–", "null", "undefined", "n/a"]);
+
+function blankChangeToken(value: string | null | undefined): boolean {
+  return BLANK_CHANGE.has((value ?? "").trim().toLowerCase());
+}
+
+/**
+ * A proposed row that does not move, shorten, or change a session.
+ * Missed-session notes used to list the next workouts with empty dates.
+ */
+function proposedText(value: unknown): string | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const text = String(value).trim();
+  return text ? text : null;
+}
+
+function proposedMinutes(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Read one stored proposal row, including missed-session objects that use date/why. */
+export function readProposedChange(row: Record<string, unknown>, index: number, fallbackReason: string) {
+  const fromDate = proposedText(row.fromDate) ?? proposedText(row.from);
+  const toDate = proposedText(row.toDate) ?? proposedText(row.to);
+  const sessionDate = proposedText(row.date);
+  const fromDurationMin = proposedMinutes(row.fromDurationMin);
+  const toDurationMin = proposedMinutes(row.toDurationMin) ?? (fromDurationMin == null ? proposedMinutes(row.durationMin) : null);
+  const fromIntensity = proposedText(row.fromIntensity);
+  const toIntensity = proposedText(row.toIntensity) ?? (fromIntensity == null ? proposedText(row.intensity) : null);
+  return {
+    id: String(row.id ?? row.workoutId ?? index),
+    title: proposedText(row.title) ?? "Workout change",
+    fromDate: fromDate ?? sessionDate ?? "—",
+    toDate: toDate ?? (fromDate ? "—" : sessionDate ?? "—"),
+    fromDurationMin,
+    toDurationMin,
+    fromIntensity,
+    toIntensity,
+    reason: proposedText(row.reason) ?? proposedText(row.why) ?? fallbackReason,
+    impact: proposedText(row.impact),
+    detail: proposedText(row.detail),
+  };
+}
+
+export function isNilProposedChange(change: {
+  fromDate?: string | null;
+  toDate?: string | null;
+  fromDurationMin?: number | null;
+  toDurationMin?: number | null;
+  fromIntensity?: string | null;
+  toIntensity?: string | null;
+  reason?: string | null;
+}): boolean {
+  const reason = (change.reason ?? "").trim();
+  if (/^unchanged\b/i.test(reason) || /^kept\b/i.test(reason) || /does not rewrite/i.test(reason)) return true;
+  if (/\bstays\b/i.test(reason) && !/\bmoves\b/i.test(reason) && !/\breplaces\b/i.test(reason)) return true;
+  const datesBlank = blankChangeToken(change.fromDate) && blankChangeToken(change.toDate);
+  const noDuration = change.fromDurationMin == null && change.toDurationMin == null;
+  const noIntensity = blankChangeToken(change.fromIntensity) && blankChangeToken(change.toIntensity);
+  return datesBlank && noDuration && noIntensity;
 }

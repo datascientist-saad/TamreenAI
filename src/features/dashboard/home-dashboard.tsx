@@ -24,6 +24,7 @@ import { ProgressIndicator } from "@/components/ui/progress-indicator";
 import { WorkoutCard } from "@/components/ui/workout-card";
 import { RacePrepCard } from "@/features/events/race-prep-card";
 import { GarminWatchControls } from "@/features/garmin/watch-controls";
+import { readProposedChange } from "@/features/plan/model";
 import { ProposedChangesPanel } from "@/features/plan/proposed-changes";
 import { readinessTone, recommendationLabel } from "@/lib/fitness";
 import { withReturnTo } from "@/lib/navigation";
@@ -178,20 +179,15 @@ export function HomeDashboard({
   const readinessToneValue = readinessTone(readinessScore);
 
   const proposed = Array.isArray(insight?.proposed_changes)
-    ? (insight.proposed_changes as Array<Record<string, unknown>>).map((row, index) => ({
-      id: String(row.id ?? row.workoutId ?? index),
-      title: String(row.title ?? "Workout change"),
-      fromDate: String(row.fromDate ?? row.from ?? "—"),
-      toDate: String(row.toDate ?? row.to ?? "—"),
-      fromDurationMin: typeof row.fromDurationMin === "number" ? row.fromDurationMin : null,
-      toDurationMin: typeof row.toDurationMin === "number" ? row.toDurationMin : null,
-      fromIntensity: row.fromIntensity == null ? null : String(row.fromIntensity),
-      toIntensity: row.toIntensity == null ? null : String(row.toIntensity),
-      reason: String(row.reason ?? insight?.body ?? "Adaptive schedule change"),
-      impact: row.impact == null ? "Updates upcoming sessions only. Completed workouts stay unchanged." : String(row.impact),
-      eventGoals: Array.isArray(row.eventGoals) ? row.eventGoals.map(String) : activeEvents.slice(0, 2).map((item) => item.name),
-      detail: row.detail == null ? insight?.body ?? null : String(row.detail),
-    }))
+    ? (insight.proposed_changes as Array<Record<string, unknown>>).map((row, index) => {
+      const change = readProposedChange(row, index, insight?.body ?? "Adaptive schedule change");
+      return {
+        ...change,
+        impact: change.impact ?? "Updates upcoming sessions only. Completed workouts stay unchanged.",
+        eventGoals: Array.isArray(row.eventGoals) ? row.eventGoals.map(String) : activeEvents.slice(0, 2).map((item) => item.name),
+        detail: change.detail ?? insight?.body ?? null,
+      };
+    })
     : insight
       ? [{
         id: insight.id,

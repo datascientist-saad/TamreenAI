@@ -14,6 +14,7 @@ import { StatusChoices } from "./status-choices";
 import {
   datesBetween,
   dayHeading,
+  restDayMobility,
   statusLabel,
   type PlanBlock,
   type PlanWorkout,
@@ -280,14 +281,15 @@ export function PlanEditor({
                   data-day={date}
                   className={`grid min-h-24 min-w-0 gap-2 rounded-[var(--radius-lg)] p-2.5 ${weekCompact ? "md:min-h-40 md:p-2" : ""} ${date === today ? "bg-maroon-soft ring-1 ring-maroon" : "bg-elevated/40"} ${active ? "ring-2 ring-gold" : ""}`}
                 >
-                  <h2 className={`px-1 text-sm font-bold ${weekCompact ? "md:text-xs md:leading-tight" : ""}`}>{dayHeading(date, today)}</h2>
-                  {rows.length === 0 ? (
-                    <p className={`flex items-center gap-1.5 px-1 caption ${weekCompact ? "md:px-0 md:text-[11px]" : ""}`}>
-                      <Moon size={12} strokeWidth={1.75} aria-hidden className={weekCompact ? "md:hidden" : undefined} />
-                      <span className={weekCompact ? "md:hidden" : undefined}>Rest — drop a workout here</span>
-                      {weekCompact ? <span className="hidden md:inline">Rest</span> : null}
-                    </p>
-                  ) : null}
+                  <div className="px-0.5">
+                    <h2 className="text-sm font-bold leading-tight">{dayHeading(date)}</h2>
+                    {date === today ? (
+                      <p className="mt-1 inline-flex rounded-full bg-maroon-deep px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
+                        Today
+                      </p>
+                    ) : null}
+                  </div>
+                  {rows.length === 0 ? <RestDaySuggestions date={date} /> : null}
                   {rows.map((workout) => (
                     <article
                       key={workout.id}
@@ -411,6 +413,31 @@ export function PlanEditor({
           {ghost.title}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function RestDaySuggestions({ date }: { date: string }) {
+  const moves = restDayMobility(date);
+  return (
+    <div className="grid gap-1.5 rounded-[var(--radius-md)] bg-paper/70 px-2 py-2">
+      <p className="flex items-center gap-1.5 text-sm font-bold leading-tight">
+        <Moon size={16} strokeWidth={1.75} aria-hidden />
+        Rest day
+      </p>
+      <p className="text-xs font-semibold leading-snug text-muted">
+        <span className="block">Optional mobility</span>
+        <span className="block">10 min</span>
+      </p>
+      <ul className="grid gap-1">
+        {moves.map((move) => (
+          <li key={move.name} className="text-xs leading-snug text-ink">
+            <span className="font-semibold">{move.name}</span>
+            <span className="text-muted"> · {move.dose}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-muted">Or drop a workout here.</p>
     </div>
   );
 }
