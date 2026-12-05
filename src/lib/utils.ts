@@ -105,6 +105,14 @@ export function kgToDisplay(kg: number, unit: "kg" | "lb"): string {
   return `${rounded} ${unit}`;
 }
 
+/** Numeric-only weight for controlled inputs — never include the unit suffix. */
+export function kgToInputValue(kg: number, unit: "kg" | "lb"): string {
+  const value = unit === "lb" ? kg * 2.2046226218 : kg;
+  if (!Number.isFinite(value)) return "";
+  const rounded = Math.round(value * 10) / 10;
+  return String(rounded);
+}
+
 export function displayToKg(value: number, unit: "kg" | "lb"): number {
   return unit === "lb" ? value / 2.2046226218 : value;
 }

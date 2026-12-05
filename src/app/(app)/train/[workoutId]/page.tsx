@@ -6,6 +6,7 @@ import { PageFrame } from "@/components/page";
 import { SportIcon } from "@/components/ui/sport-icon";
 import { RunForm, RideForm, SwimForm } from "@/features/endurance/log-forms";
 import { StrengthLogger, type LoggerExercise } from "@/features/strength/logger";
+import { SessionLogForm } from "@/features/training/session-log-form";
 import { sanitizeReturnTo } from "@/lib/navigation";
 import { formatDuration, intensityLabel, sportLabel, todayInTimeZone } from "@/lib/utils";
 import { GarminExportButton } from "@/features/garmin/export-button";
@@ -13,6 +14,8 @@ import { requireUser } from "@/server/guard";
 import { liveSlugForLibrary } from "@/services/live/catalog";
 import { garminServerConfig } from "@/services/wearables/garmin/config";
 import type { ExperienceTier } from "@/services/training/logging-disclosure";
+
+const ENDURANCE_LOG_SPORTS = new Set(["running", "brick", "cycling", "swimming", "mobility", "recovery"]);
 
 export default async function TrainPage({
   params,
@@ -162,6 +165,14 @@ export default async function TrainPage({
           {workout.sport === "mobility" || workout.sport === "recovery" ? (
             <Link className="btn btn-primary min-h-11" href="/recovery">Log recovery</Link>
           ) : null}
+          {!ENDURANCE_LOG_SPORTS.has(workout.sport) ? (
+            <SessionLogForm
+              workoutId={workout.id}
+              sport={workout.sport}
+              title={workout.title}
+              prescribedDurationMin={workout.duration_min}
+            />
+          ) : null}
         </div>
       ) : (
         <div className="grid gap-3">
@@ -199,6 +210,11 @@ export default async function TrainPage({
             ) : null}
             {workout.sport === "mobility" || workout.sport === "recovery" ? (
               <Link className="btn btn-primary min-h-11" href="/recovery">Log recovery</Link>
+            ) : null}
+            {!ENDURANCE_LOG_SPORTS.has(workout.sport) ? (
+              <Link className="btn btn-primary min-h-11" href={`/train/${workout.id}?mode=log`}>
+                Log {sportLabel(workout.sport).toLowerCase()} session
+              </Link>
             ) : null}
           </div>
         </div>
