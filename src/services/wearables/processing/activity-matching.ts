@@ -31,7 +31,8 @@ function sportCompatible(planned: string, imported: string): boolean {
   const a = planned.toLowerCase();
   const b = imported.toLowerCase();
   if (a === b) return true;
-  if ((a === "bodybuilding" || a === "strength") && (b === "strength" || b === "other")) return true;
+  // Strength/bodybuilding only match explicit strength imports — not Garmin "other"/Cardio.
+  if ((a === "bodybuilding" || a === "strength") && b === "strength") return true;
   if (a === "brick" && (b === "running" || b === "cycling")) return true;
   if (a === "triathlon" && (b === "running" || b === "cycling" || b === "swimming")) return true;
   return false;

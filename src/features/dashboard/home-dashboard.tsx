@@ -234,6 +234,12 @@ export function HomeDashboard({
   const bodySignals = buildBodySignals(garmin, whoop);
   const recentActivities = (garmin?.recentActivities ?? []).slice(0, 3);
   const stravaConnected = strava?.connection.status === "connected" || strava?.connection.status === "error";
+  const garminLinked = Boolean(
+    garmin?.connection
+    && (garmin.connection.status === "connected"
+      || garmin.connection.status === "error"
+      || garmin.connection.status === "pending"),
+  );
 
   return (
     <main className="home-shell mx-auto grid w-full min-w-0 max-w-5xl gap-3 px-3 py-3 *:min-w-0 sm:gap-4 sm:px-4 sm:py-5 md:max-w-6xl md:px-6 lg:px-8">
@@ -427,8 +433,17 @@ export function HomeDashboard({
             ) : null}
           </div>
         )}
-        <AlsoPerformedList activities={todayExtras} returnTo={todayReturn} />
-        <WorkoutCaloriesBurned kcal={todayWorkoutCalories} activityCount={todayActivityCount} />
+        <AlsoPerformedList
+          activities={todayExtras}
+          returnTo={todayReturn}
+          showWhenEmpty={garminLinked}
+          syncReturnTo={todayReturn}
+        />
+        <WorkoutCaloriesBurned
+          kcal={todayWorkoutCalories}
+          activityCount={todayActivityCount}
+          showWhenEmpty={garminLinked}
+        />
       </section>
 
       {showUpcomingRaceRow && prep && prepEventId ? (
