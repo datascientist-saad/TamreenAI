@@ -1,6 +1,10 @@
 import { blankOnboardingDraft, type OnboardingDraft } from "@/lib/onboarding-draft";
 import { goalOptions, sportSlugs, type SportSlug } from "@/lib/sports";
 import { daysUntil, hourInTimeZone, shiftIsoDate, todayInTimeZone } from "@/lib/utils";
+import {
+  loadExternalActivitiesForDays,
+  partitionDayActivities,
+} from "@/services/wearables/day-activities";
 import { loadGarminSnapshot } from "@/services/wearables/garmin-load";
 import { loadStravaSnapshot } from "@/services/wearables/strava-load";
 import { loadWhoopSnapshot } from "@/services/wearables/whoop-load";
@@ -52,6 +56,7 @@ export async function loadHome() {
     garmin,
     strava,
     primaryGoalRow,
+    todayExternalActivities,
   ] = await Promise.all([
     shell.supabase
       .from("workouts")
@@ -128,6 +133,11 @@ export async function loadHome() {
       .eq("user_id", shell.user.id)
       .eq("is_primary", true)
       .maybeSingle(),
+    loadExternalActivitiesForDays(shell.supabase, shell.user.id, {
+      fromDay: today,
+      toDay: today,
+      timeZone: shell.timeZone,
+    }),
   ]);
   const latestScores = new Map<string, NonNullable<typeof scores.data>[number]>();
   for (const score of scores.data ?? []) {
@@ -304,6 +314,18 @@ export async function loadHome() {
     ?? mappedEvents[0]
     ?? null;
 
+  const todayActivityRollup = partitionDayActivities(
+    todayExternalActivities,
+    todayWorkoutRows.map((row) => ({
+      id: row.id,
+      sport: row.sport,
+      scheduledDate: today,
+      title: row.title,
+      durationMin: row.duration_min == null ? null : Number(row.duration_min),
+      status: row.status ?? "planned",
+    })),
+  );
+
   return {
     ...shell,
     today,
@@ -325,6 +347,9 @@ export async function loadHome() {
     strava,
     primaryGoal,
     recovery: recoveryEvent,
+    todayExtras: todayActivityRollup.extras,
+    todayWorkoutCalories: todayActivityRollup.workoutCaloriesBurned,
+    todayActivityCount: todayActivityRollup.activities.length,
   };
 }
 

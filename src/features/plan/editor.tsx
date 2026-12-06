@@ -5,9 +5,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Flag, GripVertical, Moon } from "lucide-react";
 import { moveWorkout, optimizeOpenConflicts, setWorkoutStatus } from "@/server/actions";
+import { AlsoPerformedList, WorkoutCaloriesBurned } from "@/features/wearables/also-performed";
 import { withReturnTo } from "@/lib/navigation";
 import { formatDuration, intensityLabel, shiftIsoDate, sportLabel } from "@/lib/utils";
 import { SportIcon } from "@/components/ui/sport-icon";
+import type { DayExternalActivity } from "@/services/wearables/day-activities";
 import { OptimizeButton } from "./optimize-button";
 import { RebuildPlanButton } from "./rebuild-button";
 import { StatusChoices } from "./status-choices";
@@ -37,6 +39,8 @@ export function PlanEditor({
   blocks,
   workouts,
   returnTo,
+  extrasByDay = {},
+  caloriesByDay = {},
 }: {
   today: string;
   weekStart?: string;
@@ -47,6 +51,8 @@ export function PlanEditor({
   blocks: PlanBlock[];
   workouts: PlanWorkout[];
   returnTo?: string;
+  extrasByDay?: Record<string, DayExternalActivity[]>;
+  caloriesByDay?: Record<string, { kcal: number; activityCount: number }>;
 }) {
   const router = useRouter();
   const [view, setView] = useState<View>(asView(initialView));
@@ -272,6 +278,8 @@ export function PlanEditor({
           >
             {section.dates.map((date) => {
               const rows = items.filter((workout) => workout.scheduled_date === date);
+              const dayExtras = extrasByDay[date] ?? [];
+              const dayCalories = caloriesByDay[date];
               const active = overDay === date;
               const weekCompact = view === "week";
               return (
@@ -399,6 +407,31 @@ export function PlanEditor({
                       </div>
                     </article>
                   ))}
+                  {dayExtras.length || (dayCalories && (dayCalories.kcal > 0 || dayCalories.activityCount > 0)) ? (
+                    <>
+                      {weekCompact ? (
+                        <p className="caption hidden px-0.5 md:block">
+                          {[
+                            dayExtras.length ? `Also · ${dayExtras.length}` : null,
+                            dayCalories?.kcal ? `${Math.round(dayCalories.kcal)} kcal` : null,
+                          ].filter(Boolean).join(" · ")}
+                        </p>
+                      ) : null}
+                      <div className={weekCompact ? "md:hidden" : undefined}>
+                        <AlsoPerformedList
+                          activities={dayExtras}
+                          compact
+                          returnTo={returnTo ?? `/plan?week=${weekAnchor}&day=${date}`}
+                        />
+                        {dayCalories ? (
+                          <WorkoutCaloriesBurned
+                            kcal={dayCalories.kcal}
+                            activityCount={dayCalories.activityCount}
+                          />
+                        ) : null}
+                      </div>
+                    </>
+                  ) : null}
                 </section>
               );
             })}

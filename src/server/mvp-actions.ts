@@ -2,12 +2,17 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { ageFromDob, computeDailyTargets, exerciseKcalFromLoad, mapGoalSlug } from "@/services/nutrition/calories";
+import { ageFromDob, exerciseKcalFromLoad, mapGoalSlug } from "@/services/nutrition/calories";
 import { scoreBenchmarks, scoreSelfReport, mergeHybrid } from "@/services/fitness/assessment";
 import { buildPhasePlan, findEventTemplate, readinessEvidence } from "@/services/events/templates";
 import { recommendSportPriorities } from "@/services/training/priorities";
 import { buildWeeklyReview } from "@/services/weekly/review";
 import { shiftIsoDate, todayInTimeZone } from "@/lib/utils";
+import {
+  loadExternalActivitiesForDays,
+  sumActivityCalories,
+} from "@/services/wearables/day-activities";
+import { nutritionFromWearables } from "@/services/wearables/integrations/nutrition";
 import { requireUser } from "./guard";
 
 async function limit(action: string, maxCalls: number, windowSeconds: number) {
@@ -133,11 +138,25 @@ export async function upsertNutritionTargets(dayType: "training" | "recovery" | 
     supabase.from("profiles").select("date_of_birth, sex").eq("id", user.id).maybeSingle(),
     supabase.from("athlete_profiles").select("weight_kg, height_cm, timezone").eq("user_id", user.id).maybeSingle(),
   ]);
-  const today = todayInTimeZone(athlete?.timezone || "Asia/Qatar");
-  const [{ data: goals }, { data: workouts }, { data: completed }] = await Promise.all([
+  const timeZone = athlete?.timezone || "Asia/Qatar";
+  const today = todayInTimeZone(timeZone);
+  const [{ data: goals }, { data: workouts }, { data: completed }, { data: dailySummary }, todayActivities] = await Promise.all([
     supabase.from("athlete_goals").select("is_primary, goals(slug)").eq("user_id", user.id),
-    supabase.from("workouts").select("expected_load, status").eq("user_id", user.id).eq("scheduled_date", today).is("deleted_at", null),
+    supabase.from("workouts").select("expected_load, status, sport").eq("user_id", user.id).eq("scheduled_date", today).is("deleted_at", null),
     supabase.from("completed_workouts").select("load, started_at").eq("user_id", user.id).gte("started_at", `${today}T00:00:00`),
+    supabase
+      .from("wearable_daily_summaries")
+      .select("active_calories, bmr_calories")
+      .eq("user_id", user.id)
+      .eq("summary_day", today)
+      .order("synced_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    loadExternalActivitiesForDays(supabase, user.id, {
+      fromDay: today,
+      toDay: today,
+      timeZone,
+    }),
   ]);
   if (athlete?.weight_kg == null || athlete?.height_cm == null || !profile?.date_of_birth) {
     return { ok: false as const, message: "Height, weight, and date of birth are required before calorie targets can be calculated." };
@@ -150,15 +169,33 @@ export async function upsertNutritionTargets(dayType: "training" | "recovery" | 
   const slug = Array.isArray(joined) ? joined[0]?.slug : joined?.slug;
   const plannedLoad = (workouts ?? []).filter((row) => row.status === "planned").reduce((sum, row) => sum + Number(row.expected_load ?? 0), 0);
   const completedLoad = (completed ?? []).reduce((sum, row) => sum + Number(row.load ?? 0), 0);
-  const targets = computeDailyTargets({
-    weightKg: Number(athlete.weight_kg),
+  const weightKg = Number(athlete.weight_kg);
+  const loadExerciseKcal = completedLoad > 0 ? exerciseKcalFromLoad(completedLoad, weightKg) : null;
+  const activityExerciseKcal = Math.round(sumActivityCalories(todayActivities));
+  const completedExerciseKcal = activityExerciseKcal > 0
+    ? activityExerciseKcal
+    : loadExerciseKcal;
+  const activeCalories = dailySummary?.active_calories == null ? null : Number(dailySummary.active_calories);
+  const strengthDay = (workouts ?? []).some((row) => /strength|bodybuilding|lift/i.test(row.sport ?? ""));
+  const longEnduranceDay = (workouts ?? []).some((row) => /run|cycle|swim|tri|brick/i.test(row.sport ?? ""))
+    || todayActivities.some((row) => Number(row.duration_seconds ?? 0) >= 5400);
+  const targets = nutritionFromWearables({
+    weightKg,
     heightCm: Number(athlete.height_cm),
     ageYears: age,
     sex: (profile.sex as "female" | "male" | "other" | "prefer_not_to_say" | null) ?? null,
-    plannedExerciseKcal: exerciseKcalFromLoad(plannedLoad, Number(athlete.weight_kg)),
-    completedExerciseKcal: completedLoad > 0 ? exerciseKcalFromLoad(completedLoad, Number(athlete.weight_kg)) : null,
+    plannedExerciseKcal: exerciseKcalFromLoad(plannedLoad, weightKg),
+    completedExerciseKcal,
     dayType,
     primaryGoal: mapGoalSlug(slug ?? "endurance"),
+  }, {
+    activeCalories,
+    bmrCalories: dailySummary?.bmr_calories == null ? null : Number(dailySummary.bmr_calories),
+    completedExerciseKcal,
+    plannedExerciseKcal: exerciseKcalFromLoad(plannedLoad, weightKg),
+    strengthDay,
+    longEnduranceDay,
+    raceDay: dayType === "race",
   });
 
   const { error } = await supabase.from("nutrition_targets").upsert({

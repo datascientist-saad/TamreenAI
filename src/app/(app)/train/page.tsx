@@ -14,17 +14,23 @@ import { ResumeWorkoutBanner } from "@/components/resume-workout";
 import { EmptyState } from "@/components/ui/empty-state";
 import { WorkoutCard } from "@/components/ui/workout-card";
 import { SportIcon } from "@/components/ui/sport-icon";
+import { AlsoPerformedList, WorkoutCaloriesBurned } from "@/features/wearables/also-performed";
 import { withReturnTo } from "@/lib/navigation";
 import { todayInTimeZone, formatDuration, sportLabel } from "@/lib/utils";
 import { requireUser } from "@/server/guard";
 import { workoutHasLiveCamera } from "@/services/live/catalog";
+import {
+  loadExternalActivitiesForDays,
+  partitionDayActivities,
+} from "@/services/wearables/day-activities";
 
 export default async function TrainHubPage() {
   const { supabase, user } = await requireUser();
   const { data: athlete } = await supabase.from("athlete_profiles").select("timezone").eq("user_id", user.id).maybeSingle();
-  const today = todayInTimeZone(athlete?.timezone || "Asia/Qatar");
+  const timeZone = athlete?.timezone || "Asia/Qatar";
+  const today = todayInTimeZone(timeZone);
 
-  const [{ data: todayWorkouts }, { data: recentLive }, { data: recentCompleted }] = await Promise.all([
+  const [{ data: todayWorkouts }, { data: recentLive }, { data: recentCompleted }, todayActivities] = await Promise.all([
     supabase
       .from("workouts")
       .select("id, sport, title, duration_min, intensity, objective, status, workout_exercises(exercise_library(slug, live_supported))")
@@ -44,11 +50,27 @@ export default async function TrainHubPage() {
       .eq("user_id", user.id)
       .order("started_at", { ascending: false })
       .limit(3),
+    loadExternalActivitiesForDays(supabase, user.id, {
+      fromDay: today,
+      toDay: today,
+      timeZone,
+    }),
   ]);
 
   const planned = todayWorkouts ?? [];
   const next = planned.find((w) => w.status !== "completed") ?? planned[0];
   const cameraReady = planned.some((w) => workoutHasLiveCamera(w.workout_exercises));
+  const todayRollup = partitionDayActivities(
+    todayActivities,
+    planned.map((row) => ({
+      id: row.id,
+      sport: row.sport,
+      scheduledDate: today,
+      title: row.title,
+      durationMin: row.duration_min == null ? null : Number(row.duration_min),
+      status: row.status ?? "planned",
+    })),
+  );
 
   return (
     <PageFrame
@@ -74,15 +96,27 @@ export default async function TrainHubPage() {
             href={withReturnTo(`/train/${next.id}`, "/train")}
             actionLabel={next.status === "completed" ? "View session" : "Start planned workout"}
           />
+          <AlsoPerformedList activities={todayRollup.extras} returnTo="/train" />
+          <WorkoutCaloriesBurned
+            kcal={todayRollup.workoutCaloriesBurned}
+            activityCount={todayRollup.activities.length}
+          />
         </section>
       ) : (
-        <EmptyState
-          title="No planned session today"
-          body="Log an activity, open live camera, or review the week on Plan."
-          href="/train#log"
-          action="Log an activity"
-          icon={Dumbbell}
-        />
+        <section className="grid gap-3">
+          <EmptyState
+            title="No planned session today"
+            body="Log an activity, open live camera, or review the week on Plan."
+            href="/train#log"
+            action="Log an activity"
+            icon={Dumbbell}
+          />
+          <AlsoPerformedList activities={todayRollup.extras} returnTo="/train" />
+          <WorkoutCaloriesBurned
+            kcal={todayRollup.workoutCaloriesBurned}
+            activityCount={todayRollup.activities.length}
+          />
+        </section>
       )}
 
       <section className="grid gap-2">

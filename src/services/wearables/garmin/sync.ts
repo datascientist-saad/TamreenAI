@@ -17,6 +17,11 @@ import {
   requestGarminBackfill,
 } from "./client";
 import type { GarminServerConfig } from "./config";
+import { shiftIsoDate } from "@/lib/utils";
+import {
+  matchActivityToWorkouts,
+  type ImportedActivityCandidate,
+} from "../processing/activity-matching";
 import {
   normalizeGarminActivity,
   normalizeGarminDaily,
@@ -565,6 +570,77 @@ export async function upsertGarminSleeps(
   return count;
 }
 
+async function persistActivityWorkoutMatch(
+  supabase: SupabaseClient,
+  userId: string,
+  activity: ImportedActivityCandidate,
+): Promise<void> {
+  const { data: existing } = await supabase
+    .from("wearable_external_activities")
+    .select("match_status")
+    .eq("id", activity.id)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (existing?.match_status === "confirmed" || existing?.match_status === "rejected") return;
+
+  const day = activity.startedAt.slice(0, 10);
+  const { data: planned } = await supabase
+    .from("workouts")
+    .select("id, sport, scheduled_date, title, duration_min, status")
+    .eq("user_id", userId)
+    .is("deleted_at", null)
+    .gte("scheduled_date", shiftIsoDate(day, -1))
+    .lte("scheduled_date", shiftIsoDate(day, 1));
+
+  const decision = matchActivityToWorkouts(
+    activity,
+    (planned ?? []).map((row) => ({
+      id: row.id,
+      sport: row.sport,
+      scheduledDate: row.scheduled_date,
+      title: row.title,
+      durationMin: row.duration_min == null ? null : Number(row.duration_min),
+      status: row.status,
+    })),
+  );
+
+  if (decision.status === "auto") {
+    await supabase
+      .from("wearable_external_activities")
+      .update({
+        matched_workout_id: decision.workoutId,
+        match_status: "auto",
+        match_confidence: decision.confidence,
+      })
+      .eq("id", activity.id)
+      .eq("user_id", userId);
+    return;
+  }
+
+  if (decision.status === "ambiguous") {
+    await supabase
+      .from("wearable_external_activities")
+      .update({
+        matched_workout_id: null,
+        match_status: "ambiguous",
+        match_confidence: decision.candidates[0]?.confidence ?? null,
+      })
+      .eq("id", activity.id)
+      .eq("user_id", userId);
+    return;
+  }
+
+  await supabase
+    .from("wearable_external_activities")
+    .update({
+      matched_workout_id: null,
+      match_status: "unmatched",
+      match_confidence: null,
+    })
+    .eq("id", activity.id)
+    .eq("user_id", userId);
+}
+
 export async function upsertGarminActivities(
   supabase: SupabaseClient,
   userId: string,
@@ -588,7 +664,7 @@ export async function upsertGarminActivities(
       .limit(5);
 
     let duplicateOf: string | null = null;
-    let matchStatus: string = "unmatched";
+    let nearDupMatchStatus: string | null = null;
     for (const candidate of nearDup ?? []) {
       const sameSport = candidate.sport === activity.sport;
       const durClose = candidate.duration_seconds != null && activity.durationSeconds != null
@@ -598,16 +674,16 @@ export async function upsertGarminActivities(
       if (sameSport && (durClose || distClose)) {
         // Ambiguous cross-provider or re-delivery — do not auto-merge; flag for review.
         if (candidate.provider !== "garmin") {
-          matchStatus = "ambiguous";
+          nearDupMatchStatus = "ambiguous";
         } else {
           duplicateOf = candidate.id as string;
-          matchStatus = "auto";
+          nearDupMatchStatus = "auto";
         }
         break;
       }
     }
 
-    const { data: upserted, error } = await supabase.from("wearable_external_activities").upsert({
+    const payload: Record<string, unknown> = {
       user_id: userId,
       provider: "garmin",
       provider_activity_id: activity.providerActivityId,
@@ -643,14 +719,31 @@ export async function upsertGarminActivities(
       has_polyline: activity.hasPolyline ?? false,
       fit_available: activity.fitAvailable ?? false,
       duplicate_of_id: duplicateOf,
-      match_status: matchStatus,
       data_quality: activity.quality,
       synced_at: new Date().toISOString(),
       payload_meta: activity.meta ?? {},
-    }, { onConflict: "user_id,provider,provider_activity_id" }).select("id").maybeSingle();
+    };
+    if (nearDupMatchStatus) {
+      payload.match_status = nearDupMatchStatus;
+    }
+
+    const { data: upserted, error } = await supabase.from("wearable_external_activities").upsert(
+      payload,
+      { onConflict: "user_id,provider,provider_activity_id" },
+    ).select("id").maybeSingle();
 
     if (!error) {
       count += 1;
+      if (upserted?.id && !duplicateOf) {
+        await persistActivityWorkoutMatch(supabase, userId, {
+          id: upserted.id,
+          sport: activity.sport,
+          startedAt: activity.startedAt,
+          durationSeconds: activity.durationSeconds ?? null,
+          distanceM: activity.distanceM ?? null,
+          title: activity.title ?? null,
+        });
+      }
       if (upserted?.id && activity.laps?.length) {
         for (const lap of activity.laps) {
           await supabase.from("wearable_activity_laps").upsert({

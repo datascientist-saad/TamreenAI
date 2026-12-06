@@ -475,6 +475,34 @@ test("nutrition avoids inventing sweat losses and flags estimate limits", () => 
   assert.ok(targets.limitations.some((l) => /estimate/i.test(l)));
 });
 
+test("nutrition does not double-count session calories already inside active calories", () => {
+  const withGuard = nutritionFromWearables({
+    weightKg: 70,
+    heightCm: 175,
+    ageYears: 30,
+    sex: "male",
+    dayType: "training",
+    primaryGoal: "endurance",
+    completedExerciseKcal: 400,
+  }, {
+    activeCalories: 900,
+    completedExerciseKcal: 400,
+  });
+  const withoutGuard = nutritionFromWearables({
+    weightKg: 70,
+    heightCm: 175,
+    ageYears: 30,
+    sex: "male",
+    dayType: "training",
+    primaryGoal: "endurance",
+    completedExerciseKcal: 400,
+  }, {
+    completedExerciseKcal: 400,
+  });
+  assert.ok(withGuard.exerciseKcal < withoutGuard.exerciseKcal);
+  assert.equal(withGuard.exerciseKcal, 0);
+});
+
 test("live status never claims Live without fresh samples", () => {
   assert.equal(classifyLiveStatus({ streaming: false, lastSampleAt: null }), "disconnected");
   assert.equal(classifyLiveStatus({

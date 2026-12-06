@@ -4,9 +4,14 @@ import { BackLink } from "@/components/back-link";
 import { PageFrame } from "@/components/page";
 import { ProgressIndicator } from "@/components/ui/progress-indicator";
 import { NutritionLogger } from "@/features/nutrition/logger";
+import { WorkoutCaloriesBurned } from "@/features/wearables/also-performed";
 import { sanitizeReturnTo } from "@/lib/navigation";
 import { todayInTimeZone } from "@/lib/utils";
 import { requireUser } from "@/server/guard";
+import {
+  loadExternalActivitiesForDays,
+  sumActivityCalories,
+} from "@/services/wearables/day-activities";
 
 const mealOrder = ["breakfast", "lunch", "dinner", "snack", "snacks"] as const;
 
@@ -19,8 +24,9 @@ export default async function NutritionPage({
   const returnTo = sanitizeReturnTo(from);
   const { supabase, user } = await requireUser();
   const { data: athlete } = await supabase.from("athlete_profiles").select("timezone").eq("user_id", user.id).maybeSingle();
-  const today = todayInTimeZone(athlete?.timezone || "Asia/Qatar");
-  const [{ data: prefs }, { data: target }, { data: entries }, { data: hydration }, { data: foods }, { data: workouts }, { data: upcomingEvent }] = await Promise.all([
+  const timeZone = athlete?.timezone || "Asia/Qatar";
+  const today = todayInTimeZone(timeZone);
+  const [{ data: prefs }, { data: target }, { data: entries }, { data: hydration }, { data: foods }, { data: workouts }, { data: upcomingEvent }, todayActivities] = await Promise.all([
     supabase.from("athlete_preferences").select("nutrition_mode, dietary_pattern, allergies").eq("user_id", user.id).maybeSingle(),
     supabase.from("nutrition_targets").select("*").eq("user_id", user.id).eq("target_date", today).maybeSingle(),
     supabase.from("food_entries").select("id, food_name, meal_slot, calories_kcal, protein_g, carbs_g, fat_g, entry_method, confirmed").eq("user_id", user.id).eq("logged_on", today).is("deleted_at", null).order("created_at", { ascending: false }),
@@ -37,7 +43,13 @@ export default async function NutritionPage({
       .order("starts_on")
       .limit(1)
       .maybeSingle(),
+    loadExternalActivitiesForDays(supabase, user.id, {
+      fromDay: today,
+      toDay: today,
+      timeZone,
+    }),
   ]);
+  const workoutCaloriesBurned = Math.round(sumActivityCalories(todayActivities));
   const prepRow = Array.isArray(upcomingEvent?.event_preparation)
     ? upcomingEvent?.event_preparation[0]
     : upcomingEvent?.event_preparation;
@@ -87,6 +99,7 @@ export default async function NutritionPage({
               {target ? <span className="text-base font-semibold text-muted"> / {calorieTarget}</span> : null}
             </p>
             {remaining != null ? <p className="caption mt-1">{remaining} kcal remaining</p> : null}
+            <WorkoutCaloriesBurned kcal={workoutCaloriesBurned} activityCount={todayActivities.length} />
           </div>
           <Droplets size={18} className="mb-1 text-muted" strokeWidth={1.75} aria-hidden />
         </div>
