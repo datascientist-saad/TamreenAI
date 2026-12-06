@@ -258,7 +258,7 @@ export function StrengthLogger({
     }
     try {
       const feedback = feedbackFromForm(formData);
-      await logStrength({
+      const result = await logStrength({
         workoutId,
         title,
         rpe: Number(formData.get("sessionRpe") || feedback.difficulty || 7),
@@ -285,12 +285,22 @@ export function StrengthLogger({
         sorenessAreas: feedback.sorenessAreas,
         painAreas: feedback.painAreas,
       });
+      if (!result.ok) {
+        setError(result.message);
+        setPending(false);
+        return;
+      }
       if (workoutId) clearActiveWorkout(workoutId);
       window.dispatchEvent(new Event("tamreen-active-workout"));
       router.push("/records");
       router.refresh();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The session was not saved.");
+      const message = caught instanceof Error ? caught.message : "";
+      setError(
+        message && !message.includes("Minified React error") && !message.includes("Server Components render")
+          ? message
+          : "The session was not saved. If it already appears in Records, it was stored.",
+      );
       setPending(false);
     }
   }
