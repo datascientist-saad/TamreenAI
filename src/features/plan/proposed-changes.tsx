@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CalendarDays, ChevronDown, RefreshCw, Target } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { isNilProposedChange } from "./model";
 
 export type ProposedChange = {
   id: string;
@@ -60,6 +61,8 @@ export function ProposedChangesPanel({
     }
   }
 
+  const visibleChanges = changes.filter((change) => !isNilProposedChange(change));
+
   if (done) {
     return (
       <div className="rounded-[var(--radius-md)] border border-line bg-elevated p-4 text-sm" role="status" aria-live="polite">
@@ -74,7 +77,7 @@ export function ProposedChangesPanel({
         <RefreshCw size={16} strokeWidth={1.75} className="mt-0.5 shrink-0 text-maroon" aria-hidden />
         <div className="min-w-0">
           <p className="section-title">Proposed changes</p>
-          <p className="mt-1 text-sm text-muted line-clamp-2">{explanation}</p>
+          <p className="mt-1 text-sm text-muted">{explanation}</p>
         </div>
       </div>
 
@@ -86,30 +89,31 @@ export function ProposedChangesPanel({
         </ul>
       ) : null}
 
+      {visibleChanges.length ? (
       <ul className="grid gap-2">
-        {changes.map((change) => {
+        {visibleChanges.map((change) => {
           const open = Boolean(expanded[change.id]);
           return (
             <li key={change.id} className="app-card p-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="font-semibold leading-snug">{change.title}</p>
+                  {showsScheduleMove(change) || durationLabel(change) || intensityLabel(change) ? (
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium">
+                    {showsScheduleMove(change) ? (
                     <span className="inline-flex items-center gap-1 text-maroon">
                       <CalendarDays size={14} strokeWidth={1.75} aria-hidden />
                       {change.fromDate} → {change.toDate}
                     </span>
-                    {change.fromDurationMin != null || change.toDurationMin != null ? (
-                      <span className="metric text-muted">
-                        {change.fromDurationMin ?? "—"}→{change.toDurationMin ?? "—"} min
-                      </span>
                     ) : null}
-                    {change.fromIntensity || change.toIntensity ? (
-                      <span className="text-muted">
-                        {change.fromIntensity ?? "—"} → {change.toIntensity ?? "—"}
-                      </span>
+                    {durationLabel(change) ? (
+                      <span className="metric text-muted">{durationLabel(change)}</span>
+                    ) : null}
+                    {intensityLabel(change) ? (
+                      <span className="text-muted">{intensityLabel(change)}</span>
                     ) : null}
                   </p>
+                  ) : null}
                 </div>
                 <button
                   type="button"
@@ -166,17 +170,20 @@ export function ProposedChangesPanel({
           );
         })}
       </ul>
+      ) : null}
 
       <div className="grid gap-2 sm:flex sm:flex-wrap">
-        <button
-          type="button"
-          className="btn btn-primary w-full sm:w-auto"
-          disabled={Boolean(pending)}
-          aria-busy={pending === "accept"}
-          onClick={() => void run("accept", () => onAcceptAll(proposalId), "accepted")}
-        >
-          {pending === "accept" ? "Applying…" : "Accept all compatible"}
-        </button>
+        {visibleChanges.length ? (
+          <button
+            type="button"
+            className="btn btn-primary w-full sm:w-auto"
+            disabled={Boolean(pending)}
+            aria-busy={pending === "accept"}
+            onClick={() => void run("accept", () => onAcceptAll(proposalId), "accepted")}
+          >
+            {pending === "accept" ? "Applying…" : "Accept all compatible"}
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn btn-ghost w-full sm:w-auto"
@@ -184,10 +191,37 @@ export function ProposedChangesPanel({
           aria-busy={pending === "reject"}
           onClick={() => void run("reject", () => onRejectAll(proposalId), "rejected")}
         >
-          {pending === "reject" ? "Cancelling…" : "Reject all"}
+          {pending === "reject" ? "Cancelling…" : visibleChanges.length ? "Reject all" : "Dismiss"}
         </button>
       </div>
       {error ? <p className="text-sm text-danger" role="alert">{error}</p> : null}
     </div>
   );
+}
+
+function blankToken(value: string | null | undefined) {
+  const text = (value ?? "").trim().toLowerCase();
+  return text === "" || text === "—" || text === "-" || text === "–";
+}
+
+function showsScheduleMove(change: ProposedChange) {
+  if (blankToken(change.fromDate) && blankToken(change.toDate)) return false;
+  if (!blankToken(change.fromDate) && change.fromDate === change.toDate) return false;
+  return true;
+}
+
+function durationLabel(change: ProposedChange) {
+  const from = change.fromDurationMin;
+  const to = change.toDurationMin;
+  if (from != null && to != null && from !== to) return `${from}→${to} min`;
+  if (to != null) return `${to} min`;
+  if (from != null) return `${from} min`;
+  return "";
+}
+
+function intensityLabel(change: ProposedChange) {
+  const from = blankToken(change.fromIntensity) ? "" : change.fromIntensity ?? "";
+  const to = blankToken(change.toIntensity) ? "" : change.toIntensity ?? "";
+  if (from && to && from !== to) return `${from} → ${to}`;
+  return to || from;
 }

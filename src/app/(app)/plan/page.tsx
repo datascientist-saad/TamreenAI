@@ -8,6 +8,7 @@ import { PlanEditor } from "@/features/plan/editor";
 import { PlanProposedChanges } from "@/features/plan/plan-proposals";
 import { SelectionSummary } from "@/features/plan/selection-summary";
 import { planWindow, toPlanWorkout, type PlanBlock } from "@/features/plan/model";
+import { WeekPager } from "@/features/plan/week-pager";
 import { buildPlanHref, weekStartMonday, withReturnTo } from "@/lib/navigation";
 import { daysUntil, shiftIsoDate, todayInTimeZone } from "@/lib/utils";
 import { requireUser } from "@/server/guard";
@@ -52,8 +53,6 @@ export default async function PlanPage({
   ]);
   const today = todayInTimeZone(athlete?.timezone || "Asia/Qatar");
   const currentWeek = week && /^\d{4}-\d{2}-\d{2}$/.test(week) ? weekStartMonday(week) : weekStartMonday(today);
-  const prevWeek = shiftIsoDate(currentWeek, -7);
-  const nextWeek = shiftIsoDate(currentWeek, 7);
   const weekEnd = shiftIsoDate(currentWeek, 6);
   const { data: blocks } = plan
     ? await supabase.from("training_blocks").select("id, phase, name, start_date, end_date, focus").eq("plan_id", plan.id).order("sort_order")
@@ -78,7 +77,6 @@ export default async function PlanPage({
   const recentCompleted = (events ?? []).filter((event) => event.status === "completed").slice(-3).reverse();
   const primaryEvent = upcomingEvents.find((event) => (event.priority ?? "primary") === "primary") ?? upcomingEvents[0] ?? null;
   const planReturn = buildPlanHref({ week: currentWeek, day: day ?? null, tab: activeTab, view });
-  const weekLabel = `${formatWeekDay(currentWeek)} – ${formatWeekDay(weekEnd)}`;
 
   return (
     <PageFrame
@@ -175,18 +173,7 @@ export default async function PlanPage({
             <SummaryTile label="Volume" value={`${totalMinutes}`} hint="min" />
           </section>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Link className="btn btn-ghost btn-sm min-h-11" href={buildPlanHref({ week: prevWeek, tab: "schedule", view })} aria-label="Previous week">
-              Previous
-            </Link>
-            <Link className="btn btn-ghost btn-sm min-h-11" href={buildPlanHref({ week: weekStartMonday(today), tab: "schedule", view })}>
-              Today
-            </Link>
-            <Link className="btn btn-ghost btn-sm min-h-11" href={buildPlanHref({ week: nextWeek, tab: "schedule", view })} aria-label="Next week">
-              Next
-            </Link>
-            <p className="metric text-sm font-semibold sm:ml-auto">{weekLabel}</p>
-          </div>
+          <WeekPager today={today} currentWeek={currentWeek} view={view} />
 
           {upcomingEvents.length || recentCompleted.length ? (
             <section className="app-card grid gap-2 p-4">
@@ -292,10 +279,3 @@ function SummaryTile({ label, value, hint }: { label: string; value: string; hin
   );
 }
 
-function formatWeekDay(iso: string) {
-  return new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  });
-}

@@ -1901,6 +1901,14 @@ export function optimizeWeek(ctx: AthleteContext, sessions: PlannedSession[], ho
   };
 }
 
+/** Stored "changes" that only restate a session which is not moving. */
+export function isNoOpAdaptationChange(change: { why?: string | null }): boolean {
+  const why = (change.why ?? "").trim();
+  if (!why) return false;
+  if (/^unchanged\b/i.test(why) || /^kept\b/i.test(why) || /does not rewrite/i.test(why)) return true;
+  return /\bstays\b/i.test(why) && !/\bmoves\b/i.test(why) && !/\breplaces\b/i.test(why);
+}
+
 export function adaptMissedSession(
   missed: PlannedSession,
   upcoming: PlannedSession[],
@@ -1919,47 +1927,26 @@ export function adaptMissedSession(
       title: "Plan adjustment",
       body: `${missed.title} was missed. Tamreen will not automatically push the full session to the next day. The next key session stays where it is, and this one can be shortened or dropped for the week.`,
       factors,
-      changes: upcoming.slice(0, 3).map((session) => ({
-        date: session.date,
-        title: session.title,
-        sport: session.sport,
-        durationMin: session.durationMin,
-        intensity: session.intensity,
-        why: "Unchanged. Missing one session does not rewrite the key sessions around it.",
-      })),
+      changes: [],
     };
   }
   const easyMinutes = clamp(Math.round(missed.durationMin * 0.55), 30, 70);
-  const changes = upcoming.slice(0, 4).map((session) => {
-    if (nextLower && session.date === nextLower.date) {
-      return {
-        date: session.date,
-        title: "Easy aerobic run",
-        sport: "running" as Sport,
-        durationMin: easyMinutes,
-        intensity: "easy" as Intensity,
-        why: "A shortened easy run replaces the missed long run. The full distance would compromise the lower-body session, so that strength session moves.",
-      };
-    }
-    if (session.title.toLowerCase().includes("upper")) {
-      return { ...session, sport: session.sport, why: "Upper-body work stays, because it does not compete with the easy run." };
-    }
-    return {
-      date: session.date,
-      title: session.title,
-      sport: session.sport,
-      durationMin: session.durationMin,
-      intensity: session.intensity,
-      why: session.quality ? "The interval session stays on its own day so it is not glued to the makeup run." : "Kept, with the long-run makeup already absorbed as an easy session.",
-    };
-  });
+  const changes: Adaptation["changes"] = [];
   if (nextLower) {
+    changes.push({
+      date: nextLower.date,
+      title: "Easy aerobic run",
+      sport: "running",
+      durationMin: easyMinutes,
+      intensity: "easy",
+      why: "A shortened easy run replaces the missed long run. The full distance would compromise the lower-body session, so that strength session moves.",
+    });
     const moveTo = upcoming.find((session) => session.date > nextLower.date && !session.quality);
     if (moveTo) {
       changes.push({
         date: moveTo.date,
-        title: "Lower-body strength",
-        sport: "strength",
+        title: nextLower.title,
+        sport: nextLower.sport,
         durationMin: nextLower.durationMin,
         intensity: "moderate",
         why: "Lower-body strength moves off the makeup run so the two do not stack.",

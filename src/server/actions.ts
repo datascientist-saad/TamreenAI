@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
   adaptMissedSession,
   analyzeRun,
+  isNoOpAdaptationChange,
   answerCoach,
   consistencyScore,
   cyclingScore,
@@ -911,8 +912,10 @@ export async function respondToRecommendation(id: string, accept: boolean) {
     revalidatePath("/events");
     return { ok: true };
   }
-  const changes = (row.proposed_changes ?? []) as Array<{ date: string; title: string; sport: Sport; durationMin: number; intensity: Intensity; why: string }>;
+  const changes = (row.proposed_changes ?? []) as Array<{ date: string; title: string; sport: Sport; durationMin: number; intensity: Intensity; why?: string }>;
+  let applied = 0;
   for (const change of changes) {
+    if (isNoOpAdaptationChange(change)) continue;
     if (!change.sport || !change.date || !change.title || !change.durationMin || !change.intensity) continue;
     const conflict = await clearPlannedWorkoutConflict(supabase, user.id, {
       date: change.date,
@@ -934,13 +937,16 @@ export async function respondToRecommendation(id: string, accept: boolean) {
       status: "planned",
     });
     if (insertError) throw new Error(insertError.message);
+    applied += 1;
   }
   await supabase.from("ai_recommendations").update({ status: "accepted" }).eq("id", id);
   await supabase.from("notifications").insert({
     user_id: user.id,
     kind: "plan_adjustment",
-    title: "Plan adjustment accepted",
-    body: "Tamreen added the sessions you accepted. The previous proposal was not applied silently.",
+    title: applied ? "Plan adjustment accepted" : "Plan left unchanged",
+    body: applied
+      ? "Tamreen added the sessions you accepted. The previous proposal was not applied silently."
+      : "Nothing on the schedule needed to move. The proposal was closed without adding sessions.",
     href: "/plan",
   });
   revalidatePath("/home");

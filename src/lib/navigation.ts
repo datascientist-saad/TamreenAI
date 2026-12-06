@@ -104,6 +104,24 @@ export function weekStartMonday(iso: string): string {
   return date.toISOString().slice(0, 10);
 }
 
+/** Where the week on screen sits relative to the week that contains today. */
+export function weekPosition(viewWeek: string, today: string): {
+  label: string;
+  onThisWeek: boolean;
+  offsetWeeks: number;
+} {
+  const view = weekStartMonday(viewWeek);
+  const current = weekStartMonday(today);
+  const offsetWeeks = Math.round(
+    (Date.parse(`${view}T00:00:00Z`) - Date.parse(`${current}T00:00:00Z`)) / 86_400_000 / 7,
+  );
+  if (offsetWeeks === 0) return { label: "This week", onThisWeek: true, offsetWeeks };
+  if (offsetWeeks === 1) return { label: "Next week", onThisWeek: false, offsetWeeks };
+  if (offsetWeeks === -1) return { label: "Last week", onThisWeek: false, offsetWeeks };
+  if (offsetWeeks > 1) return { label: `${offsetWeeks} weeks ahead`, onThisWeek: false, offsetWeeks };
+  return { label: `${Math.abs(offsetWeeks)} weeks ago`, onThisWeek: false, offsetWeeks };
+}
+
 export function buildPlanHref(opts: {
   week?: string | null;
   day?: string | null;

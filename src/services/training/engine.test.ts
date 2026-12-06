@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   adaptMissedSession,
+  isNoOpAdaptationChange,
   answerCoach,
   analyzeRun,
   balanceDoubledDays,
@@ -339,6 +340,34 @@ test("missed long run is not pasted onto lower-body day", () => {
   const sunday = adaptation.changes.find((change) => change.date === "2026-10-11");
   assert.equal(sunday?.title, "Easy aerobic run");
   assert.ok((sunday?.durationMin ?? 100) < 90);
+  assert.equal(adaptation.changes.some((change) => change.title === "Upper-body strength"), false);
+  assert.equal(adaptation.changes.some((change) => /unchanged|stays/i.test(change.why)), false);
+});
+
+test("a missed non-running session does not list unchanged workouts", () => {
+  const missed = session({
+    date: "2026-12-04",
+    title: "Endurance swim",
+    sport: "swimming",
+    durationMin: 40,
+    intensity: "easy",
+  });
+  const upcoming = [
+    session({ date: "2026-12-05", title: "Endurance ride", sport: "cycling" }),
+    session({ date: "2026-12-06", title: "Long run", sport: "running" }),
+    session({ date: "2026-12-07", title: "Bodybuilding pull", sport: "bodybuilding" }),
+  ];
+  const adaptation = adaptMissedSession(missed, upcoming, false);
+  assert.equal(adaptation.changes.length, 0);
+  assert.match(adaptation.body, /will not automatically push/);
+});
+
+test("no-op adaptation notes are recognizable", () => {
+  assert.equal(isNoOpAdaptationChange({ why: "Unchanged. Missing one session does not rewrite the key sessions around it." }), true);
+  assert.equal(isNoOpAdaptationChange({ why: "Upper-body work stays, because it does not compete with the easy run." }), true);
+  assert.equal(isNoOpAdaptationChange({ why: "Kept, with the long-run makeup already absorbed as an easy session." }), true);
+  assert.equal(isNoOpAdaptationChange({ why: "A shortened easy run replaces the missed long run." }), false);
+  assert.equal(isNoOpAdaptationChange({ why: "Lower-body strength moves off the makeup run so the two do not stack." }), false);
 });
 
 test("severe symptoms block training and do not invent a readiness score", () => {

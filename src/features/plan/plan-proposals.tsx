@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
+import { readProposedChange } from "@/features/plan/model";
 import { ProposedChangesPanel } from "@/features/plan/proposed-changes";
 
 type Insight = {
@@ -34,19 +35,7 @@ export function PlanProposedChanges({
 
   const factors = Array.isArray(insight.factors) ? insight.factors as Array<{ label: string; detail: string }> : [];
   const changes = Array.isArray(insight.proposed_changes)
-    ? (insight.proposed_changes as Array<Record<string, unknown>>).map((row, index) => ({
-      id: String(row.id ?? row.workoutId ?? index),
-      title: String(row.title ?? "Workout change"),
-      fromDate: String(row.fromDate ?? row.from ?? "—"),
-      toDate: String(row.toDate ?? row.to ?? "—"),
-      fromDurationMin: typeof row.fromDurationMin === "number" ? row.fromDurationMin : null,
-      toDurationMin: typeof row.toDurationMin === "number" ? row.toDurationMin : null,
-      fromIntensity: row.fromIntensity == null ? null : String(row.fromIntensity),
-      toIntensity: row.toIntensity == null ? null : String(row.toIntensity),
-      reason: String(row.reason ?? insight.body),
-      impact: row.impact == null ? null : String(row.impact),
-      detail: row.detail == null ? null : String(row.detail),
-    }))
+    ? (insight.proposed_changes as Array<Record<string, unknown>>).map((row, index) => readProposedChange(row, index, insight.body))
     : [{
       id: insight.id,
       title: insight.title,
