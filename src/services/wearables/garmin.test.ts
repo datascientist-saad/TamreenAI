@@ -358,6 +358,23 @@ test("activity matching auto vs ambiguous", () => {
   ]);
   assert.ok(ambiguous.status === "ambiguous" || ambiguous.status === "auto");
 
+  const cardioVsStrength = matchActivityToWorkouts({
+    id: "a2",
+    sport: "other",
+    startedAt: "2026-11-28T06:00:00.000Z",
+    durationSeconds: 2400,
+    distanceM: null,
+    title: "Cardio",
+  }, [{
+    id: "w3",
+    sport: "bodybuilding",
+    scheduledDate: "2026-11-28",
+    title: "Lift",
+    durationMin: 40,
+    status: "planned",
+  }]);
+  assert.equal(cardioVsStrength.status, "unmatched");
+
   const pv = prescribedVersusActual({
     plannedDurationMin: 60,
     actualDurationSeconds: 1800,
