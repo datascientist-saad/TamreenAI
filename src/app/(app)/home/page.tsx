@@ -72,6 +72,9 @@ export default async function HomePage() {
       garmin={data.garmin}
       strava={data.strava}
       primaryGoal={data.primaryGoal}
+      todayExtras={data.todayExtras}
+      todayWorkoutCalories={data.todayWorkoutCalories}
+      todayActivityCount={data.todayActivityCount}
     />
   );
 }

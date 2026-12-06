@@ -12,6 +12,10 @@ import { WeekPager } from "@/features/plan/week-pager";
 import { buildPlanHref, weekStartMonday, withReturnTo } from "@/lib/navigation";
 import { daysUntil, shiftIsoDate, todayInTimeZone } from "@/lib/utils";
 import { requireUser } from "@/server/guard";
+import {
+  loadExternalActivitiesForDays,
+  rollupActivitiesByDay,
+} from "@/services/wearables/day-activities";
 
 export const maxDuration = 60;
 
@@ -61,16 +65,54 @@ export default async function PlanPage({
   const [from, to] = view === "week"
     ? [currentWeek, weekEnd]
     : planWindow(today, currentBlock);
-  const { data: workouts } = await supabase
-    .from("workouts")
-    .select(workoutSelect)
-    .eq("user_id", user.id)
-    .is("deleted_at", null)
-    .gte("scheduled_date", from)
-    .lte("scheduled_date", to)
-    .order("scheduled_date");
+  const timeZone = athlete?.timezone || "Asia/Qatar";
+  const [{ data: workouts }, externalActivities] = await Promise.all([
+    supabase
+      .from("workouts")
+      .select(workoutSelect)
+      .eq("user_id", user.id)
+      .is("deleted_at", null)
+      .gte("scheduled_date", from)
+      .lte("scheduled_date", to)
+      .order("scheduled_date"),
+    loadExternalActivitiesForDays(supabase, user.id, {
+      fromDay: from,
+      toDay: to,
+      timeZone,
+    }),
+  ]);
 
   const mapped = (workouts ?? []).map(toPlanWorkout);
+  const plannedByDay: Record<string, Array<{
+    id: string;
+    sport: string;
+    scheduledDate: string;
+    title: string;
+    durationMin: number | null;
+    status: string;
+  }>> = {};
+  for (const workout of mapped) {
+    const list = plannedByDay[workout.scheduled_date] ?? [];
+    list.push({
+      id: workout.id,
+      sport: workout.sport,
+      scheduledDate: workout.scheduled_date,
+      title: workout.title,
+      durationMin: workout.duration_min,
+      status: workout.status,
+    });
+    plannedByDay[workout.scheduled_date] = list;
+  }
+  const activityRollups = rollupActivitiesByDay(externalActivities, plannedByDay);
+  const extrasByDay: Record<string, typeof externalActivities> = {};
+  const caloriesByDay: Record<string, { kcal: number; activityCount: number }> = {};
+  for (const [day, rollup] of Object.entries(activityRollups)) {
+    extrasByDay[day] = rollup.extras;
+    caloriesByDay[day] = {
+      kcal: rollup.workoutCaloriesBurned,
+      activityCount: rollup.activities.length,
+    };
+  }
   const completed = mapped.filter((workout) => workout.status === "completed").length;
   const totalMinutes = mapped.reduce((sum, workout) => sum + (workout.duration_min ?? 0), 0);
   const upcomingEvents = (events ?? []).filter((event) => event.starts_on >= today && event.status !== "completed");
@@ -225,6 +267,8 @@ export default async function PlanPage({
             blocks={(blocks ?? []) as PlanBlock[]}
             workouts={mapped}
             returnTo={planReturn}
+            extrasByDay={extrasByDay}
+            caloriesByDay={caloriesByDay}
           />
         </>
       )}

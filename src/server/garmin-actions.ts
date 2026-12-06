@@ -21,6 +21,8 @@ function refreshPages() {
   revalidatePath("/devices");
   revalidatePath("/health");
   revalidatePath("/plan");
+  revalidatePath("/train");
+  revalidatePath("/nutrition");
   revalidatePath("/analytics");
   revalidatePath("/records");
 }

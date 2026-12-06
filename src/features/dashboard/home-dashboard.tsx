@@ -26,10 +26,12 @@ import { RacePrepCard } from "@/features/events/race-prep-card";
 import { GarminWatchControls } from "@/features/garmin/watch-controls";
 import { readProposedChange } from "@/features/plan/model";
 import { ProposedChangesPanel } from "@/features/plan/proposed-changes";
+import { AlsoPerformedList, WorkoutCaloriesBurned } from "@/features/wearables/also-performed";
 import { readinessTone, recommendationLabel } from "@/lib/fitness";
 import { withReturnTo } from "@/lib/navigation";
 import { cn, formatDuration, greeting, shiftIsoDate, sportLabel } from "@/lib/utils";
 import type { RacePrepSnapshot } from "@/services/events/race-prep";
+import type { DayExternalActivity } from "@/services/wearables/day-activities";
 import type { GarminSnapshot } from "@/services/wearables/garmin-load";
 import type { StravaConnectionView } from "@/services/wearables/strava-load";
 import type { WhoopMetricView } from "@/services/wearables/whoop";
@@ -103,6 +105,9 @@ export type HomeDashboardProps = {
     recommendations?: Array<{ title: string; detail: string }>;
   } | null;
   hasPlan?: boolean;
+  todayExtras?: DayExternalActivity[];
+  todayWorkoutCalories?: number;
+  todayActivityCount?: number;
 };
 
 export function HomeDashboard({
@@ -127,6 +132,9 @@ export function HomeDashboard({
   racePrepEvent = null,
   recovery = null,
   hasPlan = true,
+  todayExtras = [],
+  todayWorkoutCalories = 0,
+  todayActivityCount = 0,
 }: HomeDashboardProps) {
   const router = useRouter();
   const [pendingInsight, startInsight] = useTransition();
@@ -419,6 +427,8 @@ export function HomeDashboard({
             ) : null}
           </div>
         )}
+        <AlsoPerformedList activities={todayExtras} returnTo={todayReturn} />
+        <WorkoutCaloriesBurned kcal={todayWorkoutCalories} activityCount={todayActivityCount} />
       </section>
 
       {showUpcomingRaceRow && prep && prepEventId ? (
