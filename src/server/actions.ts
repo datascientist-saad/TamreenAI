@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { z } from "zod";
+import { z, ZodError } from "zod";
 import {
   adaptMissedSession,
   analyzeRun,
@@ -62,7 +62,20 @@ function isRedirect(error: unknown): boolean {
 
 function savedMessage(error: unknown, fallback: string) {
   if (isRedirect(error)) return "Your session expired. Sign in again, then save the plan.";
-  if (error instanceof Error && error.message && !error.message.includes("Minified React error")) return error.message;
+  if (error instanceof ZodError) {
+    const issue = error.issues[0];
+    if (!issue) return fallback;
+    const field = issue.path.join(".");
+    return field ? `${field}: ${issue.message}` : issue.message;
+  }
+  if (
+    error instanceof Error
+    && error.message
+    && !error.message.includes("Minified React error")
+    && !error.message.includes("Server Components render")
+  ) {
+    return error.message;
+  }
   return fallback;
 }
 
@@ -982,12 +995,18 @@ export async function logStrength(input: {
   difficultyLabel?: string | null;
   sorenessAreas?: string[];
   painAreas?: string[];
-}) {
+}): Promise<{ ok: true; volume?: number; alreadySaved?: boolean } | { ok: false; message: string }> {
+  try {
   const { supabase, user } = await limit("log_strength", 60, 3600);
   const sets = z.array(setSchema).min(1).parse(input.sets);
+  const rpe = Number.isFinite(input.rpe) ? Math.min(10, Math.max(1, input.rpe)) : 7;
+  const fatigue = Number.isFinite(input.fatigue) ? Math.min(10, Math.max(1, input.fatigue)) : 5;
+  const fatigueAfter = input.fatigueAfter != null && Number.isFinite(input.fatigueAfter)
+    ? Math.min(5, Math.max(1, Math.round(input.fatigueAfter)))
+    : null;
   const started = new Date();
   const volume = sets.reduce((sum, set) => sum + (set.warmup ? 0 : set.reps * set.weightKg), 0);
-  const load = Math.round(sets.filter((set) => !set.warmup).length * 8 * (input.rpe / 10));
+  const load = Math.round(sets.filter((set) => !set.warmup).length * 8 * (rpe / 10));
   const feedbackNote = [
     input.notes,
     input.athleteFeedback ? `Feedback: ${input.athleteFeedback}` : "",
@@ -1009,9 +1028,7 @@ export async function logStrength(input: {
         .eq("user_id", user.id)
         .maybeSingle(),
     ]);
-    if (existingLog) {
-      throw new Error("This prescribed workout was already logged. Open results to edit instead of saving twice.");
-    }
+    if (existingLog) return { ok: true, alreadySaved: true };
     if (planned?.sport === "strength" || planned?.sport === "bodybuilding") {
       sport = planned.sport;
     }
@@ -1031,12 +1048,12 @@ export async function logStrength(input: {
     started_at: started.toISOString(),
     ended_at: new Date().toISOString(),
     duration_min: Math.max(20, sets.length * 3),
-    rpe: input.rpe,
-    fatigue: input.fatigue,
+    rpe,
+    fatigue,
     load,
     notes: feedbackNote,
     completed_as_planned: input.completedAsPlanned ?? true,
-    fatigue_after: input.fatigueAfter ?? null,
+    fatigue_after: fatigueAfter,
     pain_reported: input.painReported ?? false,
     athlete_feedback: input.athleteFeedback ?? "",
     feeling,
@@ -1045,10 +1062,8 @@ export async function logStrength(input: {
     pain_areas: input.painAreas ?? [],
   }).select("id").single();
   if (error || !completed) {
-    if (error?.code === "23505") {
-      throw new Error("This prescribed workout was already logged. Duplicate saves are blocked.");
-    }
-    throw new Error(error?.message ?? "Workout was not saved.");
+    if (error?.code === "23505") return { ok: true, alreadySaved: true };
+    return { ok: false, message: error?.message ?? "Workout was not saved." };
   }
   if (input.painReported) {
     await supabase.from("notifications").insert({
@@ -1099,14 +1114,22 @@ export async function logStrength(input: {
       throw new Error(statusError.message || "Workout status was not updated.");
     }
   }
-  await recordLiftPrs(supabase, user.id, sets);
-  await refreshScores(supabase, user.id);
+  try {
+    await recordLiftPrs(supabase, user.id, sets);
+  } catch {
+    // Session already saved — a PR write must not turn the save into a failure.
+  }
+  try {
+    await refreshScores(supabase, user.id);
+  } catch {
+    // Session already saved — score refresh must not turn the save into a failure.
+  }
   try {
     await maybeProposePostLogAdaptation(supabase, user.id, {
       sport,
       title: input.title,
       durationMin: Math.max(20, sets.length * 3),
-      rpe: input.rpe,
+      rpe,
       strengthVolumeKg: volume,
       setsCompleted: sets.filter((set) => !set.warmup).length,
       exerciseSlugs: sets.map((set) => set.exerciseName),
@@ -1115,12 +1138,15 @@ export async function logStrength(input: {
       partial: !(input.completedAsPlanned ?? true),
     });
   } catch {
-    // Session already saved — adaptation is best-effort and must not block logging.
+    // Session already saved — plan notes must not turn the save into a failure.
   }
-  revalidatePath("/home");
-  revalidatePath("/records");
-  revalidatePath("/plan");
+  safeRevalidate("/home");
+  safeRevalidate("/records");
+  safeRevalidate("/plan");
   return { ok: true, volume };
+  } catch (error) {
+    return { ok: false, message: savedMessage(error, "The session was not saved. Try again.") };
+  }
 }
 
 async function maybeProposePostLogAdaptation(
@@ -1308,7 +1334,7 @@ export async function logRun(input: z.infer<typeof runSchema>) {
   if (parsed.workoutId) await supabase.from("workouts").update({ status: "completed" }).eq("id", parsed.workoutId).eq("user_id", user.id);
   await maybeDistancePr(supabase, user.id, "running", parsed.distanceM, parsed.durationSeconds);
   await refreshScores(supabase, user.id);
-  revalidatePath("/home");
+  safeRevalidate("/home");
   return { id: completed.id, analysis };
 }
 
@@ -1394,7 +1420,7 @@ export async function logRide(input: {
   }
   if (input.workoutId) await supabase.from("workouts").update({ status: "completed" }).eq("id", input.workoutId);
   await refreshScores(supabase, user.id);
-  revalidatePath("/home");
+  safeRevalidate("/home");
   return { ok: true };
 }
 
@@ -1440,7 +1466,7 @@ export async function logSwim(input: {
   });
   if (input.workoutId) await supabase.from("workouts").update({ status: "completed" }).eq("id", input.workoutId);
   await refreshScores(supabase, user.id);
-  revalidatePath("/home");
+  safeRevalidate("/home");
   return { ok: true };
 }
 
@@ -1569,9 +1595,9 @@ export async function logGenericSession(input: z.infer<typeof genericSessionSche
   } catch {
     // best-effort
   }
-  revalidatePath("/home");
-  revalidatePath("/records");
-  revalidatePath("/plan");
+  safeRevalidate("/home");
+  safeRevalidate("/records");
+  safeRevalidate("/plan");
   return { ok: true, id: completed.id };
 }
 
