@@ -20,6 +20,7 @@ const half = {
   id: "e1",
   name: "Doha Half",
   startsOn: "2027-03-14",
+  endsOn: null,
   priority: "primary" as const,
   discipline: "running",
   eventType: "running_half",
