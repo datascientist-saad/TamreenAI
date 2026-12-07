@@ -4,7 +4,9 @@ import {
   classifyDate,
   dayBeforeEvent,
   detectScheduleOverlaps,
+  eventDayGuards,
   isSportAllowedOnDate,
+  keepScheduledWorkout,
   localDateFromStart,
   allowedSportsDuringTaper,
 } from "./policy";
@@ -96,10 +98,62 @@ describe("event scheduling policy", () => {
       },
     ];
     const next = applyEventDaysToSessions(sessions, [race15k]);
-    assert.ok(next.some((row) => row.date === "2027-04-09" && row.sport === "recovery"));
-    assert.ok(!next.some((row) => row.date === "2027-04-09" && row.sport === "strength"));
+    assert.equal(next.filter((row) => row.date === "2027-04-09").length, 0);
     assert.equal(next.filter((row) => row.date === "2027-04-10").length, 1);
     assert.equal(next.find((row) => row.date === "2027-04-10")?.title, "Saturday 15K");
+  });
+
+  it("clears the day before a practice event and leaves only the event on event day", () => {
+    const practice = { ...race15k, id: "p1", name: "Club time trial", priority: "practice" as const, startsOn: "2027-04-04" };
+    const sessions = [
+      {
+        date: "2027-04-03",
+        sport: "mobility",
+        title: "Gym mobility",
+        objective: "",
+        durationMin: 40,
+        intensity: "moderate",
+        expectedLoad: 20,
+        importance: "optional",
+        recoveryHours: 12,
+        why: "mobility",
+        lowerBody: false,
+        quality: false,
+        phase: "build",
+        structure: {},
+        zones: {},
+        exercises: [],
+      },
+      {
+        date: "2027-04-04",
+        sport: "running",
+        title: "Easy run",
+        objective: "",
+        durationMin: 30,
+        intensity: "easy",
+        expectedLoad: 20,
+        importance: "supporting",
+        recoveryHours: 12,
+        why: "run",
+        lowerBody: true,
+        quality: false,
+        phase: "build",
+        structure: {},
+        zones: {},
+        exercises: [],
+      },
+    ];
+    const next = applyEventDaysToSessions(sessions, [practice]);
+    assert.equal(next.filter((row) => row.date === "2027-04-03").length, 0);
+    assert.equal(next.filter((row) => row.date === "2027-04-04").length, 1);
+    assert.equal(next.find((row) => row.date === "2027-04-04")?.title, "Club time trial");
+    const guards = eventDayGuards([practice]);
+    assert.ok(guards.some((guard) => guard.date === "2027-04-03" && guard.role === "recovery_only"));
+    assert.ok(guards.some((guard) => guard.date === "2027-04-04" && guard.role === "event"));
+    assert.equal(keepScheduledWorkout({ status: "planned", scheduled_date: "2027-04-03", is_event_session: false }, [practice]), false);
+    assert.equal(keepScheduledWorkout({ status: "planned", scheduled_date: "2027-04-04", is_event_session: false }, [practice]), false);
+    assert.equal(keepScheduledWorkout({ status: "planned", scheduled_date: "2027-04-04", is_event_session: true }, [practice]), true);
+    assert.equal(keepScheduledWorkout({ status: "completed", scheduled_date: "2027-04-03", is_event_session: false }, [practice]), true);
   });
 
   it("proposes pausing unrelated taper sessions and recovery-day replacements", () => {
@@ -112,7 +166,7 @@ describe("event scheduling policy", () => {
       race15k,
       { templateSlug: "running_10k" },
     );
-    assert.ok(proposals.some((row) => row.idempotencyKey.startsWith("recovery-day:") && row.originalWorkoutId === "s1"));
+    assert.ok(proposals.some((row) => row.adaptationType === "remove" && row.proposed == null && row.idempotencyKey.startsWith("recovery-day:") && row.originalWorkoutId === "s1"));
     assert.ok(proposals.some((row) => row.adaptationType === "remove" && row.originalWorkoutId === "c1"));
   });
 

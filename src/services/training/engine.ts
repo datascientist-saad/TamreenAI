@@ -7,6 +7,7 @@
  */
 
 import { applyEventDaysToSessions, scaleSessionsForTaper } from "@/services/events/adaptation";
+import { classifyDate, type PolicyEvent } from "@/services/events/policy";
 import { findCrossSportConflicts, mergeConflictFindings } from "@/services/training/cross-sport";
 import {
   gymStimulusForSlot,
@@ -72,6 +73,7 @@ export type PlanningEventRef = {
   id: string;
   name: string;
   startsOn: string;
+  endsOn?: string | null;
   priority: "primary" | "secondary" | "practice";
   discipline: string;
   distanceM?: number | null;
@@ -80,6 +82,35 @@ export type PlanningEventRef = {
   runM?: number | null;
   sports?: Array<"running" | "cycling" | "swimming" | "strength">;
 };
+
+/** Active events, or the single anchor date when the plan only has an event name and date. */
+export function schedulingEvents(ctx: Pick<AthleteContext, "events" | "eventDate" | "eventName">): PlanningEventRef[] {
+  if (ctx.events?.length) return ctx.events;
+  if (!ctx.eventDate) return [];
+  return [{
+    id: "anchor-event",
+    name: ctx.eventName?.trim() || "Event",
+    startsOn: ctx.eventDate,
+    priority: "primary",
+    discipline: "other",
+  }];
+}
+
+function policyEventsFrom(events: PlanningEventRef[]): PolicyEvent[] {
+  return events.map((event) => ({
+    id: event.id,
+    name: event.name,
+    startsOn: event.startsOn,
+    endsOn: event.endsOn,
+    priority: event.priority,
+    discipline: event.discipline,
+    distanceM: event.distanceM,
+    swimM: event.swimM,
+    bikeM: event.bikeM,
+    runM: event.runM,
+    sports: event.sports,
+  }));
+}
 
 export interface SportFrequencyContext {
   sport: string;
@@ -1373,9 +1404,14 @@ function placeTemplates(ctx: AthleteContext, weekStart: string, templates: Templ
     .filter((day) => day >= 0 && day <= 6)
     .sort((a, b) => a - b);
   // weekStart is Monday. Day 1 is Monday and day 0 is Sunday.
+  const guarded = policyEventsFrom(schedulingEvents(ctx));
   const pool = days
     .map((day) => addDays(weekStart, (day + 6) % 7))
     .filter((date) => date >= ctx.startDate)
+    .filter((date) => {
+      const role = classifyDate(date, guarded).role;
+      return role !== "event" && role !== "recovery_only";
+    })
     .sort();
   const maxPerDay = maxSessionsPerDay(ctx);
   const counts = new Map<string, number>();
@@ -1568,7 +1604,7 @@ export function buildPlan(ctx: AthleteContext): BuiltPlan {
       ? "There are more selected sports than training days, so the extra sports rotate through the plan and every one of them still appears."
       : "",
   ].filter(Boolean);
-  const activeEvents = ctx.events ?? [];
+  const activeEvents = schedulingEvents(ctx);
   const multiEventNotes = activeEvents.length > 1
     ? `One integrated schedule covers ${activeEvents.length} active events (${activeEvents.map((event) => `${event.name}/${event.priority}`).join(", ")}). Primary goals get taper priority; secondary and practice races share useful sessions instead of stacking separate plans.`
     : "";
@@ -1596,7 +1632,8 @@ export function buildPlan(ctx: AthleteContext): BuiltPlan {
   // Event-aware pass: replace event-day training with the competition, then taper primary (and light secondary).
   let eventAwareSessions = taggedSessions;
   if (activeEvents.length) {
-    eventAwareSessions = applyEventDaysToSessions(taggedSessions, activeEvents);
+    eventAwareSessions = applyEventDaysToSessions(taggedSessions, activeEvents)
+      .filter((session) => session.date >= ctx.startDate);
     const primary = activeEvents.find((event) => event.priority === "primary") ?? activeEvents[0];
     if (primary) {
       eventAwareSessions = scaleSessionsForTaper(eventAwareSessions, primary, primary.priority, {
@@ -1617,7 +1654,7 @@ export function buildPlan(ctx: AthleteContext): BuiltPlan {
       : "No event date is set, so the plan uses an eight-to-sixteen week base and build rhythm with a recovery week every fourth week.",
     multiEventNotes,
     activeEvents.length
-      ? "Confirmed event days replace ordinary workouts. Those days count as training load, not missed sessions."
+      ? "The day before each event is recovery, mobility, and rest, with no workout. The event day is only the event."
       : "",
     trainingNotes.join(" ") || "The week follows the sports and the days you selected.",
     ctx.poolAccess ? "" : "Pool access is off, so swim sessions are not scheduled.",

@@ -8,6 +8,7 @@ import { PlanEditor } from "@/features/plan/editor";
 import { PlanProposedChanges } from "@/features/plan/plan-proposals";
 import { SelectionSummary } from "@/features/plan/selection-summary";
 import { planWindow, toPlanWorkout, type PlanBlock } from "@/features/plan/model";
+import { eventDayGuards, keepScheduledWorkout, localDateFromStart, type PolicyEvent } from "@/services/events/policy";
 import { WeekPager } from "@/features/plan/week-pager";
 import { buildPlanHref, weekStartMonday, withReturnTo } from "@/lib/navigation";
 import { daysUntil, shiftIsoDate, todayInTimeZone } from "@/lib/utils";
@@ -29,17 +30,19 @@ export default async function PlanPage({
   const { view = "week", week, day, tab = "schedule" } = await searchParams;
   const activeTab = tab === "events" ? "events" : "schedule";
   const { supabase, user } = await requireUser();
+  const eventLookback = shiftIsoDate(new Date().toISOString().slice(0, 10), -21);
   const [{ data: athlete }, { data: plan }, { data: events }, { data: revisions }, { data: insight }] = await Promise.all([
     supabase.from("athlete_profiles").select("timezone").eq("user_id", user.id).maybeSingle(),
     supabase.from("training_plans").select("id, name, explanation, start_date, end_date, inputs").eq("user_id", user.id).eq("status", "active").is("deleted_at", null).maybeSingle(),
     supabase
       .from("events")
-      .select("id, name, starts_on, priority, event_type, status")
+      .select("id, name, starts_on, starts_at, ends_on, timezone, priority, event_type, discipline, status")
       .eq("owner_user_id", user.id)
       .is("deleted_at", null)
       .neq("status", "cancelled")
+      .or(`starts_on.gte.${eventLookback},ends_on.gte.${eventLookback}`)
       .order("starts_on")
-      .limit(12),
+      .limit(24),
     supabase
       .from("plan_revisions")
       .select("id, reason, change_summary, created_at, requires_approval, approved_at, rolled_back_at")
@@ -66,6 +69,15 @@ export default async function PlanPage({
     ? [currentWeek, weekEnd]
     : planWindow(today, currentBlock);
   const timeZone = athlete?.timezone || "Asia/Qatar";
+  const policyEvents: PolicyEvent[] = (events ?? []).map((event) => ({
+    id: event.id,
+    name: event.name,
+    startsOn: localDateFromStart(event.starts_at, event.starts_on, event.timezone || timeZone),
+    endsOn: event.ends_on,
+    priority: event.priority === "secondary" || event.priority === "practice" ? event.priority : "primary",
+    discipline: event.discipline || event.event_type || "other",
+  }));
+  const dayGuards = eventDayGuards(policyEvents);
   const [{ data: workouts }, externalActivities] = await Promise.all([
     supabase
       .from("workouts")
@@ -82,7 +94,7 @@ export default async function PlanPage({
     }),
   ]);
 
-  const mapped = (workouts ?? []).map(toPlanWorkout);
+  const mapped = (workouts ?? []).map(toPlanWorkout).filter((workout) => keepScheduledWorkout(workout, policyEvents));
   const plannedByDay: Record<string, Array<{
     id: string;
     sport: string;
@@ -116,7 +128,10 @@ export default async function PlanPage({
   const completed = mapped.filter((workout) => workout.status === "completed").length;
   const totalMinutes = mapped.reduce((sum, workout) => sum + (workout.duration_min ?? 0), 0);
   const upcomingEvents = (events ?? []).filter((event) => event.starts_on >= today && event.status !== "completed");
-  const recentCompleted = (events ?? []).filter((event) => event.status === "completed").slice(-3).reverse();
+  const recentCompleted = (events ?? [])
+    .filter((event) => event.status === "completed")
+    .sort((a, b) => b.starts_on.localeCompare(a.starts_on))
+    .slice(0, 3);
   const primaryEvent = upcomingEvents.find((event) => (event.priority ?? "primary") === "primary") ?? upcomingEvents[0] ?? null;
   const planReturn = buildPlanHref({ week: currentWeek, day: day ?? null, tab: activeTab, view });
 
@@ -269,6 +284,7 @@ export default async function PlanPage({
             returnTo={planReturn}
             extrasByDay={extrasByDay}
             caloriesByDay={caloriesByDay}
+            dayGuards={dayGuards}
           />
         </>
       )}

@@ -30,6 +30,7 @@ import { AlsoPerformedList, WorkoutCaloriesBurned } from "@/features/wearables/a
 import { readinessTone, recommendationLabel } from "@/lib/fitness";
 import { withReturnTo } from "@/lib/navigation";
 import { cn, formatDuration, greeting, shiftIsoDate, sportLabel } from "@/lib/utils";
+import { classifyDate, type PolicyEvent } from "@/services/events/policy";
 import type { RacePrepSnapshot } from "@/services/events/race-prep";
 import type { DayExternalActivity } from "@/services/wearables/day-activities";
 import type { GarminSnapshot } from "@/services/wearables/garmin-load";
@@ -87,8 +88,27 @@ export type HomeDashboardProps = {
   scores: Score[];
   points: Array<{ day: string; load: number }>;
   target: number;
-  event: { id: string; event_type: string; name: string; days: number; priority?: string | null; phase?: string | null } | null;
-  events?: Array<{ id: string; event_type: string; name: string; days: number; priority?: string | null; phase?: string | null; racePrep?: RacePrepSnapshot | null }>;
+  event: {
+    id: string;
+    event_type: string;
+    name: string;
+    days: number;
+    priority?: string | null;
+    phase?: string | null;
+    localStartsOn?: string;
+    ends_on?: string | null;
+  } | null;
+  events?: Array<{
+    id: string;
+    event_type: string;
+    name: string;
+    days: number;
+    priority?: string | null;
+    phase?: string | null;
+    racePrep?: RacePrepSnapshot | null;
+    localStartsOn?: string;
+    ends_on?: string | null;
+  }>;
   racePrepEvent?: { id: string; racePrep: RacePrepSnapshot | null } | null;
   insight: { id: string; title: string; body: string; factors: unknown; proposed_changes?: unknown } | null;
   conflict: { title: string; explanation: string } | null;
@@ -147,7 +167,23 @@ export function HomeDashboard({
   const plannedWeek = weekWorkouts.length;
   const weekMinutes = weekWorkouts.reduce((sum, w) => sum + (w.duration_min ?? 0), 0);
   const weekLoad = points.reduce((sum, point) => sum + point.load, 0);
-  const todayEvent = activeEvents.find((item) => item.days === 0) ?? null;
+  const scheduleEvents: PolicyEvent[] = activeEvents.flatMap((item) => {
+    const startsOn = item.localStartsOn || shiftIsoDate(today, item.days);
+    if (!startsOn) return [];
+    return [{
+      id: item.id,
+      name: item.name,
+      startsOn,
+      endsOn: item.ends_on,
+      priority: item.priority === "secondary" || item.priority === "practice" ? item.priority : "primary",
+      discipline: item.event_type || "other",
+    }];
+  });
+  const todayProtection = classifyDate(today, scheduleEvents);
+  const todayEvent = todayProtection.role === "event"
+    ? activeEvents.find((item) => item.id === todayProtection.event?.id) ?? null
+    : null;
+  const recoveryName = todayProtection.role === "recovery_only" ? todayProtection.event?.name ?? null : null;
   const upcomingEvent = activeEvents.find((item) => (item.priority === "primary") || item.days > 0) ?? activeEvents[0] ?? null;
   const eventSessions = todayWorkouts.filter((w) => w.intensity === "race" || /event|race|marathon|triathlon|ironman/i.test(w.title));
   const openEventSession = eventSessions.find((w) => w.status !== "completed") ?? null;
@@ -178,7 +214,7 @@ export function HomeDashboard({
   const prepEventId = racePrepEvent?.id ?? fromList?.id ?? null;
   const isRaceDay = Boolean(todayEvent) || prep?.phase === "race_day";
   const showUpcomingRaceRow = Boolean(prep && prepEventId && !isRaceDay && prep.phase !== "recover" && prep.phase !== "result");
-  const isRecoveryDay = prep?.phase === "fuel" && prep.daysUntil === 1 && !todayEvent;
+  const isRecoveryDay = Boolean(recoveryName) && !todayEvent;
 
   const readinessScore = readiness?.overall == null ? null : Number(readiness.overall);
   const readinessHint = recommendationLabel(
@@ -224,9 +260,11 @@ export function HomeDashboard({
   const focusLine = nextWorkout && nextWorkout.status !== "completed"
     ? `Focus: ${nextWorkout.title}`
     : upcomingEvent
-      ? upcomingEvent.days === 0
-        ? `Race day · ${upcomingEvent.name}`
-        : `${upcomingEvent.name} in ${upcomingEvent.days} day${upcomingEvent.days === 1 ? "" : "s"}`
+      ? upcomingEvent.days < 0
+        ? `${upcomingEvent.name} is in progress`
+        : upcomingEvent.days === 0
+          ? `Event day · ${upcomingEvent.name}`
+          : `${upcomingEvent.name} in ${upcomingEvent.days} day${upcomingEvent.days === 1 ? "" : "s"}`
       : primaryGoal
         ? `Goal: ${primaryGoal.name}`
         : readinessHint;
@@ -334,7 +372,7 @@ export function HomeDashboard({
       <section className="grid gap-2">
         <div className="flex items-center justify-between gap-2 px-0.5">
           <h2 className="section-title">
-            {todayEvent ? "Today's race" : isRecoveryDay ? "Today's recovery" : "Today"}
+            {todayEvent ? "Today's event" : isRecoveryDay ? "Today's recovery" : "Today"}
           </h2>
           <Link className="text-sm font-semibold text-maroon" href="/plan">Plan</Link>
         </div>
@@ -357,7 +395,7 @@ export function HomeDashboard({
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-bold">{todayEvent.name}</span>
-              <span className="caption">Race day · open prep</span>
+              <span className="caption">Event day · open prep</span>
             </span>
             <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden />
           </Link>
@@ -367,8 +405,8 @@ export function HomeDashboard({
               <Heart size={16} strokeWidth={1.75} aria-hidden />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-sm font-bold">Recovery day</span>
-              <span className="caption">Easy only · race tomorrow</span>
+              <span className="block text-sm font-bold">Recovery, mobility, and rest</span>
+              <span className="caption">No workout · day before {recoveryName}</span>
             </span>
             {prepHref ? <Link className="btn btn-ghost btn-sm" href={prepHref}>Prep</Link> : null}
           </article>

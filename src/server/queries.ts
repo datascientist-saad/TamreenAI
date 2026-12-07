@@ -1,6 +1,7 @@
 import { blankOnboardingDraft, type OnboardingDraft } from "@/lib/onboarding-draft";
 import { goalOptions, sportSlugs, type SportSlug } from "@/lib/sports";
 import { daysUntil, hourInTimeZone, shiftIsoDate, todayInTimeZone } from "@/lib/utils";
+import { keepScheduledWorkout, localDateFromStart, type PolicyEvent } from "@/services/events/policy";
 import {
   loadExternalActivitiesForDays,
   partitionDayActivities,
@@ -60,14 +61,14 @@ export async function loadHome() {
   ] = await Promise.all([
     shell.supabase
       .from("workouts")
-      .select("id, sport, title, duration_min, intensity, objective, why_text, status, importance, expected_load, data_origin, workout_exercises(exercise_library(slug, live_supported))")
+      .select("id, sport, title, duration_min, intensity, objective, why_text, status, importance, expected_load, data_origin, is_event_session, workout_exercises(exercise_library(slug, live_supported))")
       .eq("user_id", shell.user.id)
       .eq("scheduled_date", today)
       .is("deleted_at", null)
       .order("importance"),
     shell.supabase
       .from("workouts")
-      .select("id, scheduled_date, sport, title, duration_min, status")
+      .select("id, scheduled_date, sport, title, duration_min, status, is_event_session")
       .eq("user_id", shell.user.id)
       .gte("scheduled_date", today)
       .lte("scheduled_date", weekEnd)
@@ -91,7 +92,7 @@ export async function loadHome() {
       .select("id, name, event_type, starts_on, starts_at, ends_on, timezone, goal_time_seconds, data_origin, priority, status, distance_m, swim_m, bike_m, run_m, template_slug, discipline")
       .eq("owner_user_id", shell.user.id)
       .is("deleted_at", null)
-      .gte("starts_on", today)
+      .or(`ends_on.gte.${today},starts_on.gte.${today}`)
       .neq("status", "cancelled")
       .neq("status", "completed")
       .order("starts_on")
@@ -205,14 +206,14 @@ export async function loadHome() {
         const [healedToday, healedWeek] = await Promise.all([
           shell.supabase
             .from("workouts")
-            .select("id, sport, title, duration_min, intensity, objective, why_text, status, importance, expected_load, data_origin, workout_exercises(exercise_library(slug, live_supported))")
+            .select("id, sport, title, duration_min, intensity, objective, why_text, status, importance, expected_load, data_origin, is_event_session, workout_exercises(exercise_library(slug, live_supported))")
             .eq("user_id", shell.user.id)
             .eq("scheduled_date", today)
             .is("deleted_at", null)
             .order("importance"),
           shell.supabase
             .from("workouts")
-            .select("id, scheduled_date, sport, title, duration_min, status")
+            .select("id, scheduled_date, sport, title, duration_min, status, is_event_session")
             .eq("user_id", shell.user.id)
             .gte("scheduled_date", today)
             .lte("scheduled_date", weekEnd)
@@ -226,7 +227,7 @@ export async function loadHome() {
   }
 
   const { buildRacePrepSnapshot, prepWindowOpen } = await import("@/services/events/race-prep");
-  const { localDateFromStart, pickDominantEvent } = await import("@/services/events/policy");
+  const { pickDominantEvent } = await import("@/services/events/policy");
   const mappedEvents = (events.data ?? []).map((row) => {
     const localStartsOn = localDateFromStart(row.starts_at, row.starts_on, row.timezone || shell.timeZone);
     const prep = prepByEvent.get(row.id);
@@ -269,11 +270,22 @@ export async function loadHome() {
     });
     return {
       ...row,
+      localStartsOn,
       days: daysUntil(localStartsOn, today),
       phase: phaseByEvent.get(row.id) ?? null,
       racePrep: open ? snap : null,
     };
   });
+  const homePolicyEvents: PolicyEvent[] = mappedEvents.map((row) => ({
+    id: row.id,
+    name: row.name,
+    startsOn: row.localStartsOn,
+    endsOn: row.ends_on,
+    priority: row.priority === "secondary" || row.priority === "practice" ? row.priority : "primary",
+    discipline: row.discipline || row.event_type || "other",
+  }));
+  todayWorkoutRows = todayWorkoutRows.filter((row) => keepScheduledWorkout(row, homePolicyEvents, today));
+  weekWorkoutRows = weekWorkoutRows.filter((row) => keepScheduledWorkout(row, homePolicyEvents));
   const dominant = pickDominantEvent(
     mappedEvents
       .filter((row) => row.racePrep)

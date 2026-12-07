@@ -198,6 +198,30 @@ test("sports that do not fit in one week still appear in the plan", () => {
   assert.match(plan.explanation, /rotate/i);
 });
 
+test("the day before an event is empty and the event day is only the event", () => {
+  const plan = buildPlan({
+    ...athlete,
+    startDate: "2027-02-15",
+    eventDate: "2027-03-02",
+    eventName: "City 10K",
+    preferredDays: [1, 2, 3, 4, 5, 6],
+    events: [{
+      id: "11111111-1111-4111-8111-111111111111",
+      name: "City 10K",
+      startsOn: "2027-03-02",
+      priority: "practice",
+      discipline: "running",
+      sports: ["running"],
+    }],
+  });
+  assert.equal(plan.sessions.filter((session) => session.date === "2027-03-01").length, 0);
+  const onDay = plan.sessions.filter((session) => session.date === "2027-03-02");
+  assert.equal(onDay.length, 1);
+  assert.equal(onDay[0]?.title, "City 10K");
+  assert.equal(onDay[0]?.intensity, "race");
+  assert.match(plan.explanation, /recovery, mobility, and rest/i);
+});
+
 test("hybrid plan includes several sports and explains the event", () => {
   const plan = buildPlan(athlete);
   const sports = new Set(plan.sessions.map((item) => item.sport));

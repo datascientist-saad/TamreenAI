@@ -9,6 +9,7 @@ import { StrengthLogger, type LoggerExercise } from "@/features/strength/logger"
 import { SessionLogForm } from "@/features/training/session-log-form";
 import { sanitizeReturnTo } from "@/lib/navigation";
 import { formatDuration, intensityLabel, sportLabel, todayInTimeZone } from "@/lib/utils";
+import { classifyDate, localDateFromStart, type PolicyEvent } from "@/services/events/policy";
 import { GarminExportButton } from "@/features/garmin/export-button";
 import { requireUser } from "@/server/guard";
 import { liveSlugForLibrary } from "@/services/live/catalog";
@@ -30,10 +31,10 @@ export default async function TrainPage({
   const returnTo = sanitizeReturnTo(from);
   const { supabase, user } = await requireUser();
   const garminConfig = garminServerConfig();
-  const [{ data: workout }, { data: settings }, { data: history }, { data: athlete }, { data: sportRows }, { data: garminConnection }, { data: workoutExport }] = await Promise.all([
+  const [{ data: workout }, { data: settings }, { data: history }, { data: athlete }, { data: sportRows }, { data: garminConnection }, { data: workoutExport }, { data: eventRows }] = await Promise.all([
     supabase
       .from("workouts")
-      .select("id, scheduled_date, sport, title, objective, duration_min, intensity, why_text, status, structure, workout_exercises(exercise_id, sort_order, set_count, reps, prescribed_load, why_text, notes, exercise_library(name, slug, live_supported))")
+      .select("id, scheduled_date, sport, title, objective, duration_min, intensity, why_text, status, structure, is_event_session, event_id, workout_exercises(exercise_id, sort_order, set_count, reps, prescribed_load, why_text, notes, exercise_library(name, slug, live_supported))")
       .eq("id", workoutId)
       .eq("user_id", user.id)
       .maybeSingle(),
@@ -49,8 +50,46 @@ export default async function TrainPage({
     supabase.from("athlete_sports").select("experience_level, logging_detail, sports(slug)").eq("user_id", user.id),
     supabase.from("wearable_connections").select("status").eq("user_id", user.id).eq("provider", "garmin").maybeSingle(),
     supabase.from("workout_exports").select("status").eq("user_id", user.id).eq("workout_id", workoutId).eq("provider", "garmin").maybeSingle(),
+    supabase
+      .from("events")
+      .select("id, name, starts_on, starts_at, ends_on, timezone, priority, discipline, event_type, status")
+      .eq("owner_user_id", user.id)
+      .is("deleted_at", null)
+      .neq("status", "cancelled")
+      .order("starts_on")
+      .limit(24),
   ]);
   if (!workout) notFound();
+  const structure = (workout.structure ?? {}) as Record<string, unknown>;
+  const isEventSession = Boolean(workout.is_event_session || workout.intensity === "race" || structure.isEventSession);
+  if (workout.status !== "completed" && !isEventSession) {
+    const zone = athlete?.timezone || "Asia/Qatar";
+    const policyEvents: PolicyEvent[] = (eventRows ?? []).map((event) => ({
+      id: event.id,
+      name: event.name,
+      startsOn: localDateFromStart(event.starts_at, event.starts_on, event.timezone || zone),
+      endsOn: event.ends_on,
+      priority: event.priority === "secondary" || event.priority === "practice" ? event.priority : "primary",
+      discipline: event.discipline || event.event_type || "other",
+    }));
+    const protection = classifyDate(workout.scheduled_date, policyEvents);
+    if (protection.role === "recovery_only" && protection.event) {
+      return (
+        <PageFrame title="Recovery, mobility, and rest" compact actions={<BackLink from={returnTo} kind="workout" />}>
+          <p>The day before {protection.event.name} has no workout. Keep it to recovery, mobility, and rest.</p>
+          <Link className="btn btn-primary w-fit" href="/plan">Back to the plan</Link>
+        </PageFrame>
+      );
+    }
+    if (protection.role === "event" && protection.event) {
+      return (
+        <PageFrame title={protection.event.name} compact actions={<BackLink from={returnTo} kind="workout" />}>
+          <p>This day is only the event. There is no extra workout.</p>
+          <Link className="btn btn-primary w-fit" href={`/events/${protection.event.id}`}>Open the event</Link>
+        </PageFrame>
+      );
+    }
+  }
   const today = todayInTimeZone(athlete?.timezone || "Asia/Qatar");
   const last = new Map<string, { weightKg: number; reps: number }>();
   for (const session of history ?? []) {
@@ -95,7 +134,6 @@ export default async function TrainPage({
       return [{ slug, name: library?.name || row.notes?.trim() || "Exercise" }];
     })
     : [];
-  const structure = (workout.structure ?? {}) as Record<string, unknown>;
   const prescribedDistanceM = typeof structure.distanceM === "number" ? structure.distanceM : null;
 
   return (

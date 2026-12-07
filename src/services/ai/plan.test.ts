@@ -186,6 +186,20 @@ test("ChatGPT draft is placed only on saved days and drops disallowed work", () 
   assert.equal(plan ? planCoversSelections(plan, paired) : false, true);
 });
 
+test("a chat plan leaves the day before an event empty and keeps only the event", () => {
+  const plan = materializeChatPlan({
+    ...athlete,
+    eventDate: "2026-10-20",
+    eventName: "Club match",
+  }, draft(), library);
+  assert.ok(plan);
+  assert.equal(plan?.sessions.some((session) => session.date === "2026-10-19"), false);
+  const onDay = plan?.sessions.filter((session) => session.date === "2026-10-20") ?? [];
+  assert.equal(onDay.length, 1);
+  assert.equal(onDay[0]?.title, "Club match");
+  assert.equal(plan ? planRespectsPairing(plan, { ...athlete, eventDate: "2026-10-20", eventName: "Club match" }) : false, true);
+});
+
 test("a draft that does not match the selections is rejected", () => {
   assert.equal(materializeChatPlan(athlete, { name: "x", explanation: "too short", patterns: [] }, library), null);
   assert.equal(materializeChatPlan({ ...athlete, redFlag: true }, draft(), library), null);

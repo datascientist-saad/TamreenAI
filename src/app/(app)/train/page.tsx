@@ -16,8 +16,9 @@ import { WorkoutCard } from "@/components/ui/workout-card";
 import { SportIcon } from "@/components/ui/sport-icon";
 import { AlsoPerformedList, WorkoutCaloriesBurned } from "@/features/wearables/also-performed";
 import { withReturnTo } from "@/lib/navigation";
-import { todayInTimeZone, formatDuration, sportLabel } from "@/lib/utils";
+import { todayInTimeZone, formatDuration, shiftIsoDate, sportLabel } from "@/lib/utils";
 import { requireUser } from "@/server/guard";
+import { classifyDate, keepScheduledWorkout, localDateFromStart, type PolicyEvent } from "@/services/events/policy";
 import { workoutHasLiveCamera } from "@/services/live/catalog";
 import {
   loadExternalActivitiesForDays,
@@ -30,10 +31,10 @@ export default async function TrainHubPage() {
   const timeZone = athlete?.timezone || "Asia/Qatar";
   const today = todayInTimeZone(timeZone);
 
-  const [{ data: todayWorkouts }, { data: recentLive }, { data: recentCompleted }, todayActivities] = await Promise.all([
+  const [{ data: todayWorkouts }, { data: recentLive }, { data: recentCompleted }, { data: eventRows }, todayActivities] = await Promise.all([
     supabase
       .from("workouts")
-      .select("id, sport, title, duration_min, intensity, objective, status, workout_exercises(exercise_library(slug, live_supported))")
+      .select("id, sport, title, duration_min, intensity, objective, status, is_event_session, workout_exercises(exercise_library(slug, live_supported))")
       .eq("user_id", user.id)
       .eq("scheduled_date", today)
       .is("deleted_at", null)
@@ -50,6 +51,15 @@ export default async function TrainHubPage() {
       .eq("user_id", user.id)
       .order("started_at", { ascending: false })
       .limit(3),
+    supabase
+      .from("events")
+      .select("id, name, starts_on, starts_at, ends_on, timezone, priority, discipline, event_type, status")
+      .eq("owner_user_id", user.id)
+      .is("deleted_at", null)
+      .neq("status", "cancelled")
+      .or(`ends_on.gte.${today},starts_on.gte.${shiftIsoDate(today, -1)}`)
+      .order("starts_on")
+      .limit(12),
     loadExternalActivitiesForDays(supabase, user.id, {
       fromDay: today,
       toDay: today,
@@ -57,7 +67,16 @@ export default async function TrainHubPage() {
     }),
   ]);
 
-  const planned = todayWorkouts ?? [];
+  const policyEvents: PolicyEvent[] = (eventRows ?? []).map((event) => ({
+    id: event.id,
+    name: event.name,
+    startsOn: localDateFromStart(event.starts_at, event.starts_on, event.timezone || timeZone),
+    endsOn: event.ends_on,
+    priority: event.priority === "secondary" || event.priority === "practice" ? event.priority : "primary",
+    discipline: event.discipline || event.event_type || "other",
+  }));
+  const todayProtection = classifyDate(today, policyEvents);
+  const planned = (todayWorkouts ?? []).filter((workout) => keepScheduledWorkout(workout, policyEvents, today));
   const next = planned.find((w) => w.status !== "completed") ?? planned[0];
   const cameraReady = planned.some((w) => workoutHasLiveCamera(w.workout_exercises));
   const todayRollup = partitionDayActivities(
@@ -104,13 +123,31 @@ export default async function TrainHubPage() {
         </section>
       ) : (
         <section className="grid gap-3">
-          <EmptyState
-            title="No planned session today"
-            body="Log an activity, open live camera, or review the week on Plan."
-            href="/train#log"
-            action="Log an activity"
-            icon={Dumbbell}
-          />
+          {todayProtection.role === "recovery_only" && todayProtection.event ? (
+            <EmptyState
+              title="Recovery, mobility, and rest"
+              body={`No workout the day before ${todayProtection.event.name}. Keep it easy and open the plan if you want the mobility list.`}
+              href="/plan"
+              action="Open the plan"
+              icon={Dumbbell}
+            />
+          ) : todayProtection.role === "event" && todayProtection.event ? (
+            <EmptyState
+              title={todayProtection.event.name}
+              body="Today is the event. No extra workout."
+              href={`/events/${todayProtection.event.id}`}
+              action="Open the event"
+              icon={Dumbbell}
+            />
+          ) : (
+            <EmptyState
+              title="No planned session today"
+              body="Log an activity, open live camera, or review the week on Plan."
+              href="/train#log"
+              action="Log an activity"
+              icon={Dumbbell}
+            />
+          )}
           <AlsoPerformedList activities={todayRollup.extras} returnTo="/train" />
           <WorkoutCaloriesBurned
             kcal={todayRollup.workoutCaloriesBurned}
@@ -126,7 +163,7 @@ export default async function TrainHubPage() {
             href={next ? `/train/${next.id}` : "/plan"}
             icon={Dumbbell}
             title="Planned workout"
-            hint={next ? next.title : "Nothing scheduled"}
+            hint={next ? next.title : todayProtection.role === "recovery_only" ? "Recovery, mobility, and rest" : todayProtection.role === "event" ? "Event day" : "Nothing scheduled"}
             primary
           />
           <HubLink
