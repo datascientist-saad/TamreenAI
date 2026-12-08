@@ -1,3 +1,4 @@
+import { applyEventDaysToSessions } from "@/services/events/adaptation";
 import {
   addDays,
   buildPlan,
@@ -8,6 +9,7 @@ import {
   MAX_SESSIONS_PER_DAY,
   phaseForWeek,
   complementPartner,
+  schedulingEvents,
   sessionLoad,
   strengthFocus,
   stretchLibrary,
@@ -199,6 +201,7 @@ export function chatPlanMessages(ctx: AthleteContext, selections: StoredSelectio
     "Keep the sum of durationMin on a day at or below minutesPerDay.",
     "Keep each why to one short sentence.",
     "A red-flag injury must not appear here; if one does, return an empty patterns array.",
+    "The day before any event is recovery, mobility, and rest: leave that day empty. On the event day, do not add a workout.",
   ].join(" ");
   const user = JSON.stringify({
     task: ctx.multipleSessionsPerDay
@@ -339,7 +342,11 @@ export function planRespectsPairing(plan: BuiltPlan, ctx: AthleteContext): boole
     const total = sessions.reduce((sum, session) => sum + session.durationMin, 0);
     if (total > ctx.minutesPerDay) return false;
   }
-  if (plan.sessions.some((session) => !session.exercises.some((exercise) => exercise.slug.endsWith("_stretch") || /stretch/i.test(exercise.name)))) {
+  if (plan.sessions.some((session) => {
+    const structure = session.structure as { isEventSession?: boolean };
+    if (structure.isEventSession || session.intensity === "race") return false;
+    return !session.exercises.some((exercise) => exercise.slug.endsWith("_stretch") || /stretch/i.test(exercise.name));
+  })) {
     return false;
   }
   const hasUpper = plan.sessions.some((session) => strengthFocus(session) === "upper");
@@ -430,13 +437,15 @@ export function materializeChatPlan(ctx: AthleteContext, draft: unknown, exercis
     sortOrder: blocks.length,
   });
   if (sessions.length < Math.min(4, weeks)) return null;
+  const protectedSessions = applyEventDaysToSessions(sessions, schedulingEvents(ctx))
+    .filter((session) => session.date >= ctx.startDate && session.date <= endDate);
   return {
     name: parsed.name,
     explanation: parsed.explanation,
     startDate: ctx.startDate,
     endDate,
     blocks,
-    sessions: enforceDailyLimits(sessions, ctx.minutesPerDay, maxSessionsPerDay(ctx)),
+    sessions: enforceDailyLimits(protectedSessions, ctx.minutesPerDay, maxSessionsPerDay(ctx)),
   };
 }
 

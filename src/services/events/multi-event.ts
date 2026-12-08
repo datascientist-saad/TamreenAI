@@ -1,9 +1,11 @@
 import { eventSportsDemand, type EventPriority } from "@/services/events/catalog";
+import { localDateFromStart } from "@/services/events/policy";
 
 export type PlanningEvent = {
   id: string;
   name: string;
   startsOn: string;
+  endsOn: string | null;
   priority: EventPriority;
   discipline: string;
   eventType: string;
@@ -19,6 +21,9 @@ type RawEvent = {
   id: string;
   name: string;
   starts_on: string;
+  starts_at?: string | null;
+  ends_on?: string | null;
+  timezone?: string | null;
   distance_m?: number | null;
   swim_m?: number | null;
   bike_m?: number | null;
@@ -45,10 +50,10 @@ function asPriority(value: unknown): EventPriority {
   return "primary";
 }
 
-export function toPlanningEvents(rows: RawEvent[], today: string): PlanningEvent[] {
+export function toPlanningEvents(rows: RawEvent[], today: string, timeZone?: string | null): PlanningEvent[] {
   return rows
-    .filter((row) => (row.status ?? "active") === "active" && row.starts_on >= today)
-    .map((row) => {
+    .filter((row) => (row.status ?? "active") === "active")
+    .flatMap((row) => {
       const course = row.course && typeof row.course === "object" ? row.course : {};
       const swimM = asNumber(row.swim_m) ?? asNumber(course.swim_m);
       const bikeM = asNumber(row.bike_m) ?? asNumber(course.bike_m);
@@ -56,10 +61,14 @@ export function toPlanningEvents(rows: RawEvent[], today: string): PlanningEvent
       const distanceM = asNumber(row.distance_m);
       const discipline = row.discipline || row.event_type || "other";
       const priority = asPriority(row.priority ?? course.priority);
-      return {
+      const startsOn = localDateFromStart(row.starts_at, row.starts_on, row.timezone || timeZone);
+      const endsOn = row.ends_on && row.ends_on >= startsOn ? row.ends_on : startsOn;
+      if (endsOn < today) return [];
+      return [{
         id: row.id,
         name: row.name,
-        startsOn: row.starts_on,
+        startsOn,
+        endsOn: row.ends_on && row.ends_on >= startsOn ? row.ends_on : null,
         priority,
         discipline,
         eventType: row.event_type || discipline,
@@ -69,7 +78,7 @@ export function toPlanningEvents(rows: RawEvent[], today: string): PlanningEvent
         runM,
         goalTimeSeconds: asNumber(row.goal_time_seconds),
         sports: eventSportsDemand({ distanceM, swimM, bikeM, runM, templateSlug: null }, discipline),
-      };
+      }];
     })
     .sort((a, b) => {
       const priorityRank = { primary: 0, secondary: 1, practice: 2 } as const;

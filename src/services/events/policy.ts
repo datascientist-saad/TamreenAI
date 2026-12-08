@@ -255,6 +255,55 @@ export function suppressWorkoutReminders(date: string, events: PolicyEvent[]): b
   return classifyDate(date, events).suppressReminders;
 }
 
+export type EventDayGuard = {
+  date: string;
+  role: "event" | "recovery_only";
+  eventId: string;
+  eventName: string;
+};
+
+/** Every event day and the day before it, with the dominant event winning overlaps. */
+export function eventDayGuards(events: PolicyEvent[]): EventDayGuard[] {
+  const dates = new Set<string>();
+  for (const event of events) {
+    for (const date of eventDateSpan(event)) dates.add(date);
+    dates.add(dayBeforeEvent(event));
+  }
+  const guards: EventDayGuard[] = [];
+  for (const date of [...dates].sort()) {
+    const protection = classifyDate(date, events);
+    if ((protection.role !== "event" && protection.role !== "recovery_only") || !protection.event) continue;
+    guards.push({
+      date,
+      role: protection.role,
+      eventId: protection.event.id,
+      eventName: protection.event.name,
+    });
+  }
+  return guards;
+}
+
+/**
+ * Planned work allowed on a date.
+ * The day before an event has no workout. The event day keeps only the event.
+ * Completed history stays visible.
+ */
+export function keepScheduledWorkout<T extends {
+  status?: string | null;
+  scheduled_date?: string;
+  date?: string;
+  is_event_session?: boolean | null;
+  isEventSession?: boolean | null;
+}>(workout: T, events: PolicyEvent[], dateOverride?: string): boolean {
+  if (workout.status === "completed") return true;
+  const date = dateOverride || workout.scheduled_date || workout.date || "";
+  if (!date) return true;
+  const role = classifyDate(date, events).role;
+  if (role === "recovery_only") return false;
+  if (role === "event") return Boolean(workout.is_event_session || workout.isEventSession);
+  return true;
+}
+
 /** Detect recovery overlapping preparation and same-day event clashes. */
 export function detectScheduleOverlaps(events: PolicyEvent[]): Array<{
   severity: "warning" | "high";

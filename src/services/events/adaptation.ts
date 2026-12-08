@@ -261,7 +261,7 @@ export function proposeEventDayReplacements(
 
 /**
  * Propose taper adjustments for workouts before an event.
- * Shared policy: day-before recovery-only, pause unrelated sports, then volume/intensity cuts.
+ * Shared policy: no workout the day before, pause unrelated sports, then volume/intensity cuts.
  * Does not stack hard days; never increases volume to compensate.
  */
 export function proposeTaperAdaptations(
@@ -293,37 +293,10 @@ export function proposeTaperAdaptations(
   for (const workout of future) {
     if (eventDates.has(workout.date)) continue;
 
-    // Day before every active race: recovery-only (including practice).
+    // Day before every event: recovery, mobility, and rest. No workout, including practice.
     if (workout.date === recoveryDate) {
-      if (workout.sport === "recovery" || workout.sport === "mobility") {
-        if (workout.intensity !== "recovery" && isHard(workout)) {
-          proposals.push({
-            adaptationType: "reduce_intensity",
-            originalWorkoutId: workout.id,
-            original: {
-              date: workout.date,
-              title: workout.title,
-              sport: workout.sport,
-              durationMin: workout.durationMin,
-              intensity: workout.intensity,
-            },
-            proposed: {
-              date: workout.date,
-              title: "Gentle mobility",
-              sport: "mobility",
-              durationMin: Math.min(30, workout.durationMin),
-              intensity: "recovery",
-              why: `Recovery day before ${event.name}.`,
-            },
-            explanation: `Keep only gentle mobility the day before ${event.name}.`,
-            expectedImpact: "Protects race-day freshness.",
-            idempotencyKey: `recovery-day-soft:${event.id}:${workout.id}`,
-          });
-        }
-        continue;
-      }
       proposals.push({
-        adaptationType: "replace",
+        adaptationType: "remove",
         originalWorkoutId: workout.id,
         original: {
           date: workout.date,
@@ -332,17 +305,10 @@ export function proposeTaperAdaptations(
           durationMin: workout.durationMin,
           intensity: workout.intensity,
         },
-        proposed: {
-          date: workout.date,
-          title: "Recovery day",
-          sport: "recovery",
-          durationMin: 20,
-          intensity: "recovery",
-          why: `Day before ${event.name}: rest or optional gentle mobility only.`,
-        },
-        explanation: `Day before ${event.name} is recovery-only. "${workout.title}" (${workout.sport}) is paused — no runs, strength, cycling, swimming, tests, or makeup sessions.`,
-        expectedImpact: "Friday-before / day-before protection applied immediately for freshness.",
-        idempotencyKey: `recovery-day:${event.id}:${workout.id}`,
+        proposed: null,
+        explanation: `Day before ${event.name} is recovery, mobility, and rest. "${workout.title}" is removed — no workout.`,
+        expectedImpact: "The day stays free for recovery, mobility, and rest.",
+        idempotencyKey: `recovery-day:${event.id}:${workout.id}:clear`,
       });
       continue;
     }
@@ -423,8 +389,8 @@ export function proposeTaperAdaptations(
 
 /**
  * Apply shared event scheduling policy into a planned session list (for buildPlan).
- * - Event days → competition session only
- * - Day before → recovery / optional mobility only
+ * - Event days → the event only
+ * - Day before → no workout (recovery, mobility, and rest live on the calendar, not as a session)
  * - Taper → pause unrelated sports
  */
 export function applyEventDaysToSessions<T extends {
@@ -493,18 +459,7 @@ export function applyEventDaysToSessions<T extends {
   const filtered: T[] = [];
   for (const session of sessions) {
     if (eventDates.has(session.date)) continue;
-    if (recoveryDates.has(session.date)) {
-      if (session.sport === "recovery" || session.sport === "mobility") {
-        filtered.push({
-          ...session,
-          intensity: "recovery" as T["intensity"],
-          phase: "taper",
-          why: `${session.why} Day-before recovery protection.`,
-          structure: { ...session.structure, recoveryOnly: true },
-        });
-      }
-      continue;
-    }
+    if (recoveryDates.has(session.date)) continue;
     let paused = false;
     for (const { event, taperDays } of taperByEvent.values()) {
       if (!isSportAllowedOnDate(session.sport, session.date, event, taperDays)) {
@@ -534,31 +489,6 @@ export function applyEventDaysToSessions<T extends {
       quality: true,
       phase: "taper",
       structure: day.structure,
-      zones: {},
-      exercises: [],
-    } as unknown as T);
-  }
-
-  for (const [date, event] of recoveryDates) {
-    if (eventDates.has(date)) continue;
-    if (filtered.some((session) => session.date === date && (session.sport === "recovery" || session.sport === "mobility"))) {
-      continue;
-    }
-    inserted.push({
-      date,
-      sport: "recovery" as T["sport"],
-      title: "Recovery day",
-      objective: `Day before ${event.name}`,
-      durationMin: 20,
-      intensity: "recovery" as T["intensity"],
-      expectedLoad: 8,
-      importance: "optional" as T["importance"],
-      recoveryHours: 12,
-      why: `Day before ${event.name}: rest or optional gentle mobility only.`,
-      lowerBody: false,
-      quality: false,
-      phase: "taper",
-      structure: { recoveryOnly: true, eventId: event.id },
       zones: {},
       exercises: [],
     } as unknown as T);

@@ -41,6 +41,7 @@ export function PlanEditor({
   returnTo,
   extrasByDay = {},
   caloriesByDay = {},
+  dayGuards = [],
 }: {
   today: string;
   weekStart?: string;
@@ -53,6 +54,7 @@ export function PlanEditor({
   returnTo?: string;
   extrasByDay?: Record<string, DayExternalActivity[]>;
   caloriesByDay?: Record<string, { kcal: number; activityCount: number }>;
+  dayGuards?: Array<{ date: string; role: "event" | "recovery_only"; eventId: string; eventName: string }>;
 }) {
   const router = useRouter();
   const [view, setView] = useState<View>(asView(initialView));
@@ -118,11 +120,23 @@ export function PlanEditor({
     setItems((list) => list.map((workout) => workout.id === id ? { ...workout, ...update } : workout));
   }
 
+  function protectedDayMessage(date: string): string | null {
+    const guard = dayGuards.find((item) => item.date === date);
+    if (!guard) return null;
+    if (guard.role === "event") return `${guard.eventName} is the only session on this day.`;
+    return `The day before ${guard.eventName} is recovery, mobility, and rest. No workout.`;
+  }
+
   async function relocate(id: string, date: string, confirm = false) {
     const current = itemsRef.current.find((workout) => workout.id === id);
     if (!current || current.scheduled_date === date || current.status === "completed") return;
     if (current.is_event_session || current.intensity === "race") {
       setError("Event days stay on the competition date. Mark the event completed instead of moving it.");
+      return;
+    }
+    const blocked = protectedDayMessage(date);
+    if (blocked) {
+      setError(blocked);
       return;
     }
     const previousDate = current.scheduled_date;
@@ -297,7 +311,23 @@ export function PlanEditor({
                       </p>
                     ) : null}
                   </div>
-                  {rows.length === 0 ? <RestDaySuggestions date={date} /> : null}
+                  {(() => {
+                    const guard = dayGuards.find((item) => item.date === date);
+                    const hasEvent = rows.some((workout) => workout.is_event_session || workout.intensity === "race");
+                    if (guard?.role === "recovery_only") {
+                      return <RecoveryBeforeEvent name={guard.eventName} date={date} />;
+                    }
+                    if (guard?.role === "event" && !hasEvent) {
+                      return (
+                        <EventDayCard
+                          name={guard.eventName}
+                          href={withReturnTo(`/events/${guard.eventId}`, returnTo ?? `/plan?week=${weekAnchor}&day=${date}`)}
+                        />
+                      );
+                    }
+                    if (rows.length === 0) return <RestDaySuggestions date={date} />;
+                    return null;
+                  })()}
                   {rows.map((workout) => (
                     <article
                       key={workout.id}
@@ -447,6 +477,43 @@ export function PlanEditor({
         </div>
       ) : null}
     </div>
+  );
+}
+
+function RecoveryBeforeEvent({ name, date }: { name: string; date: string }) {
+  const moves = restDayMobility(date);
+  return (
+    <div className="grid gap-1.5 rounded-[var(--radius-md)] bg-paper/70 px-2 py-2">
+      <p className="flex items-center gap-1.5 text-sm font-bold leading-tight">
+        <Moon size={16} strokeWidth={1.75} aria-hidden />
+        Recovery, mobility, and rest
+      </p>
+      <p className="text-xs font-semibold leading-snug text-muted">
+        <span className="block">Day before {name}</span>
+        <span className="block">No workout</span>
+      </p>
+      <ul className="grid gap-1">
+        {moves.map((move) => (
+          <li key={move.name} className="text-xs leading-snug text-ink">
+            <span className="font-semibold">{move.name}</span>
+            <span className="text-muted"> · {move.dose}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function EventDayCard({ name, href }: { name: string; href: string }) {
+  return (
+    <Link href={href} className="app-card grid gap-1 p-3 transition-colors hover:bg-elevated">
+      <span className="chip inline-flex w-fit items-center gap-1 border border-maroon text-maroon">
+        <Flag size={12} strokeWidth={1.75} aria-hidden />
+        Event
+      </span>
+      <span className="font-bold leading-snug">{name}</span>
+      <span className="text-xs text-muted">Just the event</span>
+    </Link>
   );
 }
 

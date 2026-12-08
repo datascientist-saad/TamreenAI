@@ -158,7 +158,7 @@ export function recalculateForEvent(ctx: RecalculationContext): RecalculationRes
   } else {
     const withEnds = ctx.events.map((e) => ({
       ...e,
-      endsOn: e.id === subject.id ? ctx.endsOn : undefined,
+      endsOn: e.id === subject.id ? (ctx.endsOn ?? e.endsOn) : e.endsOn,
     }));
     adaptations = [
       ...proposeEventDayReplacements(ctx.upcomingWorkouts, withEnds),

@@ -20,6 +20,7 @@ const half = {
   id: "e1",
   name: "Doha Half",
   startsOn: "2027-03-14",
+  endsOn: null,
   priority: "primary" as const,
   discipline: "running",
   eventType: "running_half",
@@ -217,6 +218,7 @@ describe("event-day replacement", () => {
       },
     ];
     const next = applyEventDaysToSessions(base, [half]);
+    assert.equal(next.filter((s) => s.date === "2027-03-13").length, 0);
     assert.equal(next.filter((s) => s.date === "2027-03-14").length, 1);
     assert.equal(next.find((s) => s.date === "2027-03-14")?.title, "Doha Half");
     assert.ok((next.find((s) => s.date === "2027-03-14")?.structure as { isEventSession?: boolean }).isEventSession);

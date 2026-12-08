@@ -33,6 +33,7 @@ import { openAIConfigured, requestChatDraft } from "@/services/ai/openai";
 import { planInputs, resolvePlan, type StoredSelections } from "@/services/ai/plan";
 import { sportSlugs } from "@/lib/sports";
 import { shiftIsoDate, todayInTimeZone } from "@/lib/utils";
+import { classifyDate, localDateFromStart, type PolicyEvent } from "@/services/events/policy";
 import { MIN_POSE_FRAMES } from "@/services/live/geometry";
 import { LIVE_EXERCISES, POSE_MODEL_NAME, type ModelFormPayload } from "@/services/live/pose";
 import { matchScheduleChanges, optimizeExplanation } from "@/services/training/schedule";
@@ -421,6 +422,7 @@ async function contextFor(userId: string, supabase: Awaited<ReturnType<typeof re
 }
 
 async function loadPlanningContext(userId: string, supabase: Awaited<ReturnType<typeof requireUser>>["supabase"]): Promise<{ ctx: AthleteContext; selections: StoredSelections }> {
+  const eventLookback = shiftIsoDate(new Date().toISOString().slice(0, 10), -2);
   const [{ data: profile }, { data: athlete }, { data: sports }, { data: goals }, { data: injuries }, { data: eventRows }] = await Promise.all([
     supabase.from("profiles").select("sex").eq("id", userId).single(),
     supabase.from("athlete_profiles").select("*").eq("user_id", userId).single(),
@@ -429,11 +431,13 @@ async function loadPlanningContext(userId: string, supabase: Awaited<ReturnType<
     supabase.from("injuries").select("body_area, exercises_to_avoid, red_flag, status").eq("user_id", userId),
     supabase
       .from("events")
-      .select("id, name, starts_on, distance_m, swim_m, bike_m, run_m, goal_time_seconds, priority, status, discipline, event_type, course")
+      .select("id, name, starts_on, starts_at, ends_on, timezone, distance_m, swim_m, bike_m, run_m, goal_time_seconds, priority, status, discipline, event_type, course")
       .eq("owner_user_id", userId)
       .is("deleted_at", null)
+      .neq("status", "cancelled")
+      .or(`starts_on.gte.${eventLookback},ends_on.gte.${eventLookback}`)
       .order("starts_on")
-      .limit(12),
+      .limit(24),
   ]);
   const sportRows = (sports ?? []).flatMap((row) => {
     const joined = row.sports as { slug?: string } | { slug?: string }[] | null;
@@ -482,7 +486,7 @@ async function loadPlanningContext(userId: string, supabase: Awaited<ReturnType<
   const injuryAreas = current.map((injury) => injury.body_area);
   const redFlag = current.some((injury) => injury.red_flag);
   const { pickAnchorEvent, toPlanningEvents } = await import("@/services/events/multi-event");
-  const planningEvents = toPlanningEvents(eventRows ?? [], today);
+  const planningEvents = toPlanningEvents(eventRows ?? [], today, athlete?.timezone);
   const anchor = pickAnchorEvent(planningEvents);
   const preferredRestDays = Array.isArray(athlete?.preferred_rest_days)
     ? (athlete.preferred_rest_days as unknown[]).flatMap((day) => {
@@ -574,6 +578,11 @@ async function loadPlanningContext(userId: string, supabase: Awaited<ReturnType<
     },
   };
   return { ctx, selections };
+}
+
+function persistedEventId(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value) ? value : null;
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -683,7 +692,7 @@ async function writePlan(supabase: Database, userId: string, options: { status?:
       supportsEventIds?: string[];
     };
     const eventId = structure.isEventSession
-      ? (structure.eventId ?? structure.supportsEventIds?.[0] ?? null)
+      ? persistedEventId(structure.eventId ?? structure.supportsEventIds?.[0] ?? null)
       : null;
     return {
       plan_id: created.id,
@@ -762,11 +771,14 @@ async function writePlan(supabase: Database, userId: string, options: { status?:
       supportsEventIds?: string[];
       supportsEventNames?: string[];
     };
-    const ids = structure.isEventSession && structure.eventId
+    const ids = (structure.isEventSession && structure.eventId
       ? [structure.eventId]
       : Array.isArray(structure.supportsEventIds)
         ? structure.supportsEventIds
-        : [];
+        : []).flatMap((eventId) => {
+      const id = persistedEventId(eventId);
+      return id ? [id] : [];
+    });
     return ids.map((eventId, order) => ({
       workout_id: workoutId,
       event_id: eventId,
@@ -1751,6 +1763,30 @@ export async function moveWorkout(id: string, date: string, confirm: boolean) {
   if (workout.is_event_session || workout.intensity === "race") {
     throw new Error("Event days stay on the competition date. Mark the event completed instead of moving it.");
   }
+  const { data: eventRows } = await supabase
+    .from("events")
+    .select("id, name, starts_on, starts_at, ends_on, timezone, priority, discipline, event_type, status")
+    .eq("owner_user_id", user.id)
+    .is("deleted_at", null)
+    .neq("status", "cancelled")
+    .order("starts_on")
+    .limit(24);
+  const { data: athleteZone } = await supabase.from("athlete_profiles").select("timezone").eq("user_id", user.id).maybeSingle();
+  const policyEvents: PolicyEvent[] = (eventRows ?? []).map((row) => ({
+    id: row.id,
+    name: row.name,
+    startsOn: localDateFromStart(row.starts_at, row.starts_on, row.timezone || athleteZone?.timezone),
+    endsOn: row.ends_on,
+    priority: row.priority === "secondary" || row.priority === "practice" ? row.priority : "primary",
+    discipline: row.discipline || row.event_type || "other",
+  }));
+  const protection = classifyDate(date, policyEvents);
+  if (protection.role === "event" && protection.event) {
+    throw new Error(`${protection.event.name} is the only session on this day.`);
+  }
+  if (protection.role === "recovery_only" && protection.event) {
+    throw new Error(`The day before ${protection.event.name} is recovery, mobility, and rest. No workout.`);
+  }
   const ctx = await contextFor(user.id, supabase);
   const { data: nearby } = await supabase
     .from("workouts")
@@ -2606,7 +2642,9 @@ async function runEventAwareRecalculation(
     const immediateRemoveIds = result.adaptations
       .filter((row) =>
         (row.adaptationType === "event_day_replace" && row.originalWorkoutId && !row.proposed)
-        || (row.adaptationType === "remove" && row.idempotencyKey.startsWith("taper-pause:") && row.originalWorkoutId)
+        || (row.adaptationType === "remove"
+          && (row.idempotencyKey.startsWith("taper-pause:") || row.idempotencyKey.startsWith("recovery-day:"))
+          && row.originalWorkoutId)
         || (row.adaptationType === "replace"
           && (row.idempotencyKey.startsWith("recovery-day:") || row.idempotencyKey.startsWith("post-recovery-day:"))
           && row.originalWorkoutId))
@@ -2649,10 +2687,9 @@ async function runEventAwareRecalculation(
       }).eq("id", row.originalWorkoutId!).eq("user_id", userId).neq("status", "completed").is("deleted_at", null);
     }
 
-    // Insert event-day sessions and recovery-day placeholders (safe automatic constraints).
+    // Insert the event itself, and post-event recovery. The day before stays empty.
     const inserts = result.adaptations.filter((row) =>
       (row.adaptationType === "event_day_replace" && row.proposed?.isEventSession && row.proposed)
-      || (row.adaptationType === "replace" && row.idempotencyKey.startsWith("recovery-day:") && row.proposed)
       || (row.adaptationType === "add_recovery" && row.proposed)
       || (row.adaptationType === "replace" && row.idempotencyKey.startsWith("post-recovery-day:") && row.proposed));
     for (const row of inserts) {
